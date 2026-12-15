@@ -1,0 +1,27 @@
+http:
+  listen: 0.0.0.0:8080
+  web_login_required: true
+
+soulseek:
+  username: ""
+  listen_port: 50300
+
+transfers:
+  max_connections: 64
+  max_upload_kib: 0
+  max_download_kib: 0
+  incomplete_dir: /downloads/.incomplete
+  completed_dir: /downloads/complete
+
+storage:
+  database: /data/state.db
+
+sharing:
+  roots: []
+
+lidarr_bridge:
+  enabled: false
+  base_url: http://soulseekarr:8080
+  search_timeout: 8s
+  setup_artist: ""
+  setup_album: ""

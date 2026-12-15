@@ -1,0 +1,137 @@
+export type FileInfo = {
+  path: string
+  size: number
+  bitrate: number | null
+  duration: number | null
+  sample_rate: number | null
+  bit_depth: number | null
+}
+export type Result = FileInfo & {
+  id: string
+  peer: string
+  name: string
+  folder: string
+  format: string
+  free_slot: boolean | null
+  speed: number | null
+  queue: number | null
+  queued_job?: string
+}
+export type Search = { id: string; query: string; count: number; status: string; partial_reason?: string }
+export type Page = { items: Result[]; next_cursor?: string; total: number; revision: number; search: Search }
+export type Filters = {
+  extensions?: string[]
+  text?: string
+  min_size?: number
+  max_size?: number
+  min_bitrate?: number
+  min_sample_rate?: number
+  min_speed?: number
+  max_queue?: number
+  free_slots?: boolean
+}
+export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string }
+export type Job = {
+  id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;
+  error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]
+}
+export type Status = {
+  capabilities: string[];
+  session: { state: string; username?: string; port?: number; uploads: number; distributed: boolean };
+  version: string; destinations: string[]; uptime_seconds: number; heap_bytes: number;
+  transfers: { active: number; queued: number; needs_attention: number; bytes_per_second: number }
+  transfer_window?: TransferWindow
+}
+export type TransferWindow = { allowed: boolean; scheduled: boolean; time_zone: string }
+export type TrafficSettings = {
+  limits: { max_downloads: number; max_per_peer: number; upload_slots: number; max_connections: number; max_upload_kib: number; max_download_kib: number };
+  schedule: { enabled: boolean; time_zone: string; hours: number[] };
+}
+export type ShareView = {
+  scanning: boolean; uploads: number;
+  roots: { name: string; status: string; file_count: number; checked_at?: string; error?: string }[];
+  preview: FileInfo[]
+}
+export type ShareFolder = { name: string; path: string }
+export type StorageSettings = {
+  download_folder: string; incomplete_folder: string; download_env?: string;
+  share_folders: ShareFolder[]; shares_env?: string
+}
+export type Conversation = { peer: string; unread: number }
+export type ChatMessage = { id: number; text: string; sent_at: string; outgoing: boolean; unread: boolean }
+export type Check = { name: string; status: string; message: string; action?: string; free_bytes?: number; checked_at?: string }
+export type Snapshot = { checks: Check[]; recent_issues: { transfer_id: string; message: string }[] }
+export type Preset = { id: string; name: string; query: string; sort: string; view: View; filters: Filters }
+export type Browse = { id: string; peer: string; status: string; files: Result[]; error?: string }
+export type View = 'tracks' | 'albums' | 'files'
+export type Access = { required: boolean; username: string }
+export type Key = { id: string; name: string; scope: string; key?: string }
+export let csrf = ''
+export function setCSRF(value: string) { csrf = value }
+export class RequestError extends Error {
+  constructor(message: string, public status: number) { super(message) }
+}
+export async function api<T>(url: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  const res = await fetch('/api/v1' + url, {
+    method,
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-CSRF-Token': csrf } : {}), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new RequestError(err.message || 'The request failed.', res.status)
+  }
+  return res.status === 204 ? undefined as T : res.json()
+}
+export function bytes(n: number): string {
+  if (n < 1024) return n + ' B'
+  const units = ['KiB', 'MiB', 'GiB', 'TiB']
+  let i = 0
+  n /= 1024
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+  return n.toLocaleString(undefined, { maximumFractionDigits: n < 10 ? 1 : 0 }) + ' ' + units[i]
+}
+export const title = (s: string) => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+export const states: Record<string, string> = {
+  negotiating: 'Connecting to peer', remote_queued: 'Waiting on peer', transferring: 'Downloading', verifying: 'Finalizing',
+  retry_wait: 'Waiting to retry', failed: 'Failed', completed: 'Complete', paused: 'Paused', queued: 'Queued', canceled: 'Canceled',
+}
+export function total(j: Job) { return j.files.reduce((n, f) => n + f.size, 0) }
+export function done(j: Job) { return j.files.reduce((n, f) => n + f.downloaded_bytes, 0) }
+export function jobGroup(j: Job): string {
+  if (['negotiating', 'transferring', 'verifying'].includes(j.status)) return 'Active'
+  if (j.status === 'failed') return 'Needs attention'
+  if (j.status === 'completed') return 'Completed'
+  if (j.status === 'canceled') return 'History'
+  return 'Queued'
+}
+export function jobAction(j: Job): [string, string] | undefined {
+  if (['negotiating', 'transferring', 'remote_queued', 'queued', 'retry_wait'].includes(j.status)) return ['pause', 'Pause']
+  if (j.status === 'paused') return ['resume', 'Resume']
+  if (j.status === 'failed') return ['retry', 'Retry failed files']
+}
+export function availability(r: Result) {
+  return r.free_slot ? 'Free slot' : r.queue !== null ? 'Queue reported · ' + r.queue : 'Unknown'
+}
+export function quality(r: Result) {
+  if (r.sample_rate != null) return [r.bit_depth ? r.bit_depth + ' bit' : '', r.sample_rate / 1000 + ' kHz'].filter(Boolean).join(' / ')
+  return r.bitrate != null ? r.bitrate + ' kbps' : '—'
+}
+type Group = { id: string; name: string; sub: string; rows: Result[] }
+export function groups(rows: Result[], view: View): Group[] {
+  const out = new Map<string, Group>()
+  for (const f of rows) {
+    const parts = f.folder.split('/').filter(Boolean)
+    const folder = parts.at(-1) || f.folder
+    const artist = parts.length > 2 ? parts.at(-2) || '' : ''
+    const track = f.name.replace(/\.[^.]+$/, '').replace(/^\d{1,3}[ ._-]+/, '')
+    const name = view === 'albums' ? folder || f.name : view === 'tracks' ? track : f.name
+    const context = view === 'albums' ? artist : [artist, folder].filter(Boolean).join(' · ')
+    const normalized = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
+    const identity = view === 'files' || !artist ? f.id : [normalized(name), normalized(context), ...(view === 'tracks' ? [f.duration == null ? f.id : String(Math.round(f.duration / 3))] : [])].join('\t')
+    const existing = out.get(identity)
+    if (existing) existing.rows.push(f)
+    else out.set(identity, { id: identity, name, sub: context, rows: [f] })
+  }
+  return [...out.values()]
+}

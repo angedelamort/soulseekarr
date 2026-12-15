@@ -1,0 +1,26 @@
+services:
+  soulseekarr:
+    image: soulseekarr:${SOULSEEKARR_IMAGE_TAG:-latest}
+    pull_policy: never
+    user: "${SOULSEEKARR_UID:-1000}:${SOULSEEKARR_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${SOULSEEKARR_HTTP_BIND:-127.0.0.1}:${SOULSEEKARR_HTTP_PORT:-8080}:8080/tcp"
+      - "50300:50300/tcp"
+    environment:
+      SLSK_PASSWORD_FILE: /run/secrets/slsk_password
+      API_TOKEN_FILE: /run/secrets/api_token
+      SOULSEEKARR_DOWNLOAD_DIR: ${SOULSEEKARR_DOWNLOAD_DIR:-}
+      SOULSEEKARR_SHARE_ROOTS: ${SOULSEEKARR_SHARE_ROOTS:-}
+      LIDARR_URL: ${LIDARR_URL:-}
+      LIDARR_API_KEY: ${LIDARR_API_KEY:-}
+      LIDARR_DOWNLOAD_PATH: ${LIDARR_DOWNLOAD_PATH:-}
+      LIDARR_INDEXER_API_KEY_FILE: ${LIDARR_INDEXER_API_KEY_FILE:-}
+      LIDARR_DOWNLOAD_CLIENT_API_KEY_FILE: ${LIDARR_DOWNLOAD_CLIENT_API_KEY_FILE:-}
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - ./data:/data
+      - "${SOULSEEKARR_DOWNLOADS_DIR:-./downloads}:/downloads"
+      - "${SOULSEEKARR_SHARES_DIR:-./shares}:/shares/music:ro"

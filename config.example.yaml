@@ -1,0 +1,51 @@
+http:
+  listen: 127.0.0.1:8080
+  web_login_required: true
+  secure_cookies: false
+
+soulseek:
+  username: ""
+  address: server.slsknet.org:2242
+  listen_port: 50300
+
+search:
+  timeout: 30s
+  retention: 15m
+  max_active: 4
+  max_results_per_search: 25000
+  max_total_results: 100000
+
+transfers:
+  max_downloads: 8
+  max_per_peer: 2
+  upload_slots: 2
+  max_connections: 64
+  max_upload_kib: 0
+  max_download_kib: 0
+  incomplete_dir: downloads/.incomplete
+  completed_dir: downloads/complete
+  reserve_bytes: 268435456
+  destinations:
+    music: .
+
+storage:
+  database: data/state.db
+
+sharing:
+  roots: []
+  # Set a unique public name and a local folder for each share root.
+  # roots:
+  #   - name: Music
+  #     path: ./music
+
+mcp:
+  enabled: false
+  allow_mutations: false
+
+lidarr_bridge:
+  enabled: false
+  base_url: http://127.0.0.1:8080
+  search_timeout: 8s
+  # Optional known album for Lidarr's initial indexer test.
+  setup_artist: ""
+  setup_album: ""

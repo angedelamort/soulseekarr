@@ -1,0 +1,254 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"soulseekarr/internal/app"
+	"soulseekarr/internal/config"
+	"soulseekarr/internal/engine"
+)
+
+type lidarrPeerFixture struct {
+	engine.Demo
+	searches *atomic.Int32
+	denyMP3  *atomic.Bool
+	start    <-chan struct{}
+}
+
+func (f lidarrPeerFixture) Search(token uint32, query string) error {
+	f.searches.Add(1)
+	for _, peer := range []string{"lossless", "lossless-alt", "mp3", "incomplete"} {
+		files, _ := f.Browse(context.Background(), peer)
+		f.Hooks.Result(engine.Reply{Peer: peer, Token: token, Files: files[:1], Free: true})
+	}
+	return nil
+}
+
+func (f lidarrPeerFixture) Browse(_ context.Context, peer string) ([]engine.File, error) {
+	ext, track := ".flac", "02"
+	if peer == "mp3" {
+		ext = ".mp3"
+	}
+	if peer == "incomplete" {
+		track = "03"
+	}
+	return []engine.File{{Path: `Fixture\Juniper Static\Night Atlas\01. First Light` + ext, Size: 16},
+		{Path: `Fixture\Juniper Static\Night Atlas\` + track + `. Meridian` + ext, Size: 16}}, nil
+}
+
+func (f lidarrPeerFixture) Download(ctx context.Context, peer string, file engine.File, offset int64, writer io.Writer, state func(string)) error {
+	state("remote_queued")
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.start:
+	}
+	if peer == "mp3" && f.denyMP3.Load() {
+		return engine.ErrDenied
+	}
+	state("transferring")
+	_, err := writer.Write(bytes.Repeat([]byte{31}, int(file.Size-offset)))
+	return err
+}
+
+func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
+	t.Setenv(config.DownloadDirEnv, "")
+	t.Setenv(config.ShareRootsEnv, "")
+	for _, env := range []string{"LIDARR_URL", "LIDARR_API_KEY", "LIDARR_DOWNLOAD_PATH"} {
+		t.Setenv(env, "")
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg.Storage.Database = filepath.Join(dir, "state.db")
+	cfg.Transfers.IncompleteDir = filepath.Join(dir, "parts")
+	cfg.Transfers.CompletedDir = filepath.Join(dir, "complete")
+	cfg.Transfers.ReserveBytes = 0
+	cfg.LidarrBridge = config.LidarrBridge{Enabled: true, BaseURL: "http://soulseekarr.invalid:8080", SearchTimeout: time.Second,
+		SetupArtist: "Juniper Static", SetupAlbum: "Night Atlas", IndexerKey: "indexer-fixture-key", DownloadKey: "sabnzbd-fixture-key"}
+	var searches atomic.Int32
+	var denyMP3 atomic.Bool
+	start := make(chan struct{})
+	open := func() (http.Handler, *app.Service, func()) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		a, err := app.Open(ctx, cfg)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		a.Start(lidarrPeerFixture{Demo: engine.Demo{Ctx: ctx, Hooks: a.Hooks()}, searches: &searches, denyMP3: &denyMP3, start: start})
+		h, err := New(a, "test", http.NotFoundHandler())
+		if err != nil {
+			cancel()
+			_ = a.Close()
+			t.Fatal(err)
+		}
+		return h, a, func() { cancel(); _ = a.Close() }
+	}
+	h, a, stop := open()
+	defer func() { stop() }()
+	call(t, h, "GET", newznabPath+"?t=caps&apikey="+cfg.LidarrBridge.DownloadKey, nil, 401, nil)
+	call(t, h, "GET", sabnzbdPath+"?mode=version&apikey="+cfg.LidarrBridge.IndexerKey, nil, 401, nil)
+	call(t, h, "GET", newznabPath+"?t=caps&apikey="+cfg.LidarrBridge.IndexerKey, nil, 200, nil)
+	call(t, h, "GET", sabnzbdPath+"?mode=get_config&apikey="+cfg.LidarrBridge.DownloadKey, nil, 200, nil)
+	feedURL := newznabPath + "?apikey=" + cfg.LidarrBridge.IndexerKey + "&t=music"
+	type item struct {
+		Title     string `xml:"title"`
+		Enclosure struct {
+			URL string `xml:"url,attr"`
+		} `xml:"enclosure"`
+	}
+	readFeed := func(target string) []item {
+		t.Helper()
+		var feed struct {
+			Items []item `xml:"channel>item"`
+		}
+		response := call(t, h, "GET", target, nil, 200, nil)
+		if err := xml.Unmarshal(response.Body.Bytes(), &feed); err != nil {
+			t.Fatal(err)
+		}
+		return feed.Items
+	}
+	if items := readFeed(feedURL); len(items) != 3 {
+		t.Fatalf("expected only the complete FLAC and MP3 results, got %+v", items)
+	}
+	flac := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3040&limit=1")
+	if len(flac) != 1 || !strings.HasPrefix(flac[0].Title, "Juniper Static - Night Atlas [FLAC] [SSK") || searches.Load() != 1 {
+		t.Fatalf("incorrect FLAC results or search cache: %+v, searches=%d", flac, searches.Load())
+	}
+	if items := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3040&limit=1&offset=1"); len(items) != 1 || items[0].Title == flac[0].Title {
+		t.Fatalf("the alternative FLAC source should have its own release title: %+v", items)
+	}
+	if items := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3040&limit=1&offset=2"); len(items) != 0 {
+		t.Fatalf("unexpected second page: %+v", items)
+	}
+	link, err := url.Parse(flac[0].Enclosure.URL)
+	if err != nil || link.Host != "soulseekarr.invalid:8080" {
+		t.Fatalf("unexpected enclosure URL: %v, %v", link, err)
+	}
+	stop()
+	h, a, stop = open()
+	nzb := call(t, h, "GET", link.RequestURI(), nil, 200, nil).Body.Bytes()
+	if len(a.Jobs()) != 0 {
+		t.Fatal("fetching the NZB queued a job")
+	}
+	add := func(data []byte) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, _ := writer.CreateFormFile("name", "release.nzb")
+		_, _ = part.Write(data)
+		_ = writer.Close()
+		req := httptest.NewRequest("POST", sabnzbdPath+"?mode=addfile&cat="+app.LidarrCategory+"&apikey="+cfg.LidarrBridge.DownloadKey, &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		return response
+	}
+	if invalid := add(append(bytes.Clone(nzb), []byte("<extra/>")...)); invalid.Code != 400 {
+		t.Fatalf("malformed NZB returned %d", invalid.Code)
+	}
+	type submission struct {
+		IDs []string `json:"nzo_ids"`
+	}
+	accepted := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { accepted <- add(nzb) }()
+	}
+	firstRaw, secondRaw := <-accepted, <-accepted
+	if firstRaw.Code != 200 || secondRaw.Code != 200 {
+		t.Fatalf("submissions failed: %s / %s", firstRaw.Body, secondRaw.Body)
+	}
+	first, second := result[submission](t, firstRaw), result[submission](t, secondRaw)
+	if len(first.IDs) != 1 || len(second.IDs) != 1 || first.IDs[0] != second.IDs[0] || len(a.Jobs()) != 1 {
+		t.Fatalf("duplicate or missing job: %+v / %+v", first, second)
+	}
+	id := first.IDs[0]
+	sabURL := sabnzbdPath + "?apikey=" + cfg.LidarrBridge.DownloadKey + "&mode="
+	type queue struct {
+		Queue struct{ Slots []sabQueueSlot }
+	}
+	queued := result[queue](t, call(t, h, "GET", sabURL+"queue", nil, 200, nil))
+	if len(queued.Queue.Slots) != 1 || queued.Queue.Slots[0].ID != id || queued.Queue.Slots[0].RemainingMiB <= 0 {
+		t.Fatalf("unexpected queue: %+v", queued)
+	}
+	if _, err := a.DB.Exec("UPDATE lidarr_releases SET expires=0"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	h, a, stop = open()
+	call(t, h, "GET", link.RequestURI(), nil, 410, nil)
+	replayed := add(nzb)
+	if replayed.Code != 200 || !strings.Contains(replayed.Body.String(), id) {
+		t.Fatalf("could not replay after expiry and restart: %s", replayed.Body)
+	}
+	close(start)
+	type history struct {
+		History struct{ Slots []sabHistorySlot }
+	}
+	var completed []sabHistorySlot
+	eventually(t, func() bool {
+		completed = result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
+		return len(completed) != 0
+	})
+	if len(completed) != 1 || completed[0].ID != id || completed[0].Status != "Completed" || completed[0].Bytes != 32 ||
+		!strings.HasPrefix(completed[0].Storage, filepath.Join(cfg.Transfers.CompletedDir, app.LidarrDirectory)+string(filepath.Separator)) {
+		t.Fatalf("unexpected history: %+v", completed)
+	}
+	files, err := os.ReadDir(completed[0].Storage)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("selected tracks were not finalized: %v, %v", files, err)
+	}
+	remove := sabURL + "history&name=delete&value=" + id
+	call(t, h, "GET", remove+"&del_files=1", nil, 200, nil)
+	call(t, h, "GET", remove+"&del_files=0", nil, 200, nil)
+	call(t, h, "GET", remove+"&del_files=0", nil, 200, nil)
+	stop()
+	h, _, stop = open()
+	if slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots; len(slots) != 0 {
+		t.Fatalf("removed history returned after restart: %+v", slots)
+	}
+	if _, err := os.Stat(completed[0].Storage); err != nil {
+		t.Fatal("metadata removal changed the download folder:", err)
+	}
+
+	mp3 := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3010")
+	if len(mp3) != 1 {
+		t.Fatalf("expected the refreshed MP3 result, got %+v", mp3)
+	}
+	mp3Link, err := url.Parse(mp3[0].Enclosure.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denyMP3.Store(true)
+	response := add(call(t, h, "GET", mp3Link.RequestURI(), nil, 200, nil).Body.Bytes())
+	if response.Code != 200 {
+		t.Fatalf("MP3 submission failed: %s", response.Body)
+	}
+	mp3ID := result[submission](t, response).IDs[0]
+	eventually(t, func() bool {
+		slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
+		return len(slots) == 1 && slots[0].ID == mp3ID && slots[0].Status == "Failed" && slots[0].Storage == "" && slots[0].Error != ""
+	})
+	denyMP3.Store(false)
+	call(t, h, "GET", sabURL+"retry&value="+mp3ID, nil, 200, nil)
+	eventually(t, func() bool {
+		slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
+		return len(slots) == 1 && slots[0].ID == mp3ID && slots[0].Status == "Completed"
+	})
+}

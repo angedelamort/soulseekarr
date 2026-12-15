@@ -1,0 +1,11 @@
+/dist/
+/web/dist/
+/web/node_modules/
+/web/assets/build/
+/web/test-results/
+/web/playwright-report/
+/data/
+/downloads/
+**/.env
+**/secrets/
+/config.yaml

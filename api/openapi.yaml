@@ -1,0 +1,822 @@
+openapi: 3.1.0
+info:
+  title: Soulseekarr API
+  version: 0.1.0
+  description: |
+    Browser mutations require X-CSRF-Token. Operators and bearer keys with operator scope can use the main API.
+    A diagnostics key is limited to the diagnostics endpoints. See diagnostics.openapi.yaml for diagnostics schemas.
+security:
+  - OperatorKey: []
+  - BrowserSession: []
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Probe process liveness
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /readyz:
+    get:
+      operationId: getReadiness
+      summary: Probe local service readiness
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/session:
+    get:
+      operationId: getBrowserSession
+      summary: Read browser session and first-run state
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createBrowserSession
+      summary: Sign in or create a session when browser sign-in is disabled
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionCredentials' }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteBrowserSession
+      summary: Sign out
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Success
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/status:
+    get:
+      operationId: getStatus
+      summary: Read session, capabilities and counters
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/statistics:
+    get:
+      operationId: getStatistics
+      summary: Read operational counters
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/searches:
+    get:
+      operationId: listSearches
+      summary: List retained search sessions
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: startSearch
+      summary: Start an asynchronous Soulseek search
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SearchRequest' }
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/searches/{id}:
+    get:
+      operationId: getSearch
+      summary: Read search collection state
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: stopSearch
+      summary: Stop local search collection
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/searches/{id}/results:
+    get:
+      operationId: getSearchResults
+      summary: Read a stable revision of search results
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Filters'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/browse:
+    post:
+      operationId: startBrowse
+      summary: Ask a peer for its public share list
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Peer' }
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/browse/{id}:
+    get:
+      operationId: getBrowse
+      summary: Get browse state and public files
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers:
+    get:
+      operationId: listTransfers
+      summary: Get a page of persistent transfer jobs
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createTransfer
+      summary: Queue selected file IDs from a single peer
+      parameters:
+        - $ref: '#/components/parameters/Idempotency'
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueueRequest' }
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}:
+    get:
+      operationId: getTransfer
+      summary: Get transfer state and file progress
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/{action}:
+    post:
+      operationId: manageTransfer
+      summary: Pause, resume, retry, cancel, or discard owned partials
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/TransferAction'
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/shares:
+    get:
+      operationId: getShares
+      summary: Read share roots, scan state and a bounded preview
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/shares/rescan:
+    post:
+      operationId: rescanShares
+      summary: Start or reuse an asynchronous share scan
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/events:
+    get:
+      operationId: subscribeEvents
+      summary: Subscribe to bounded replay and live events
+      parameters:
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: Success
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/access:
+    get:
+      operationId: getAccess
+      summary: Read the operator username and browser access policy
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setAccess
+      summary: Change browser sign-in or bootstrap the first operator
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Access' }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/traffic:
+    get:
+      operationId: getTrafficSettings
+      summary: Read transfer limits and the weekly schedule
+      responses:
+        '200': { $ref: '#/components/responses/TrafficSettings' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setTrafficSettings
+      summary: Save and apply transfer limits and the weekly schedule
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TrafficSettings' }
+      responses:
+        '200': { $ref: '#/components/responses/TrafficSettings' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/storage:
+    get:
+      operationId: getStorageSettings
+      summary: Read effective download and share folders and their deployment overrides
+      responses:
+        '200': { $ref: '#/components/responses/StorageSettings' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/download-folder:
+    put:
+      operationId: setDownloadFolder
+      summary: Set the destination for newly queued downloads
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [download_folder]
+              properties:
+                download_folder: { type: string, description: Absolute path to an existing server directory }
+      responses:
+        '200': { $ref: '#/components/responses/StorageSettings' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/share-folders:
+    put:
+      operationId: setShareFolders
+      summary: Replace the shared folders and start an index scan
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [share_folders]
+              properties:
+                share_folders:
+                  type: array
+                  maxItems: 32
+                  items: { $ref: '#/components/schemas/ShareFolder' }
+      responses:
+        '200': { $ref: '#/components/responses/StorageSettings' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/chat:
+    get:
+      operationId: listConversations
+      summary: List private conversations and unread counts
+      responses:
+        '200':
+          description: Conversations ordered by recent activity
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [peer, unread]
+                  properties:
+                    peer: { type: string }
+                    unread: { type: integer }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: sendPrivateMessage
+      summary: Send a private Soulseek message
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [peer, text]
+              properties:
+                peer: { type: string, maxLength: 64 }
+                text: { type: string, description: Single-line message with a maximum of 2048 UTF-8 bytes }
+      responses:
+        '204': { description: Message submitted }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/chat/messages:
+    get:
+      operationId: getPrivateMessages
+      summary: Read the latest 200 private messages with a peer
+      parameters:
+        - { name: peer, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Messages in display order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ChatMessage' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/chat/read:
+    put:
+      operationId: markConversationRead
+      summary: Mark incoming messages through the given local message ID as read
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [peer, through]
+              properties:
+                peer: { type: string }
+                through: { type: integer, minimum: 1 }
+      responses:
+        '204': { description: Read state saved }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/api-keys:
+    get:
+      operationId: listAPIKeys
+      summary: List keys and scopes
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createAPIKey
+      summary: Create a scoped key and reveal its value once
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/APIKey' }
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/api-keys/{id}:
+    delete:
+      operationId: revokeAPIKey
+      summary: Revoke a scoped key
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Success
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/presets:
+    get:
+      operationId: listPresets
+      summary: List saved search presets
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createPreset
+      summary: Save query, filters, sort and view
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Preset' }
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/presets/{id}:
+    delete:
+      operationId: deletePreset
+      summary: Remove a saved preset
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Success
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/diagnostics:
+    get:
+      operationId: getDiagnostics
+      summary: Read current diagnostics
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/diagnostics/checks:
+    post:
+      operationId: runDiagnosticChecks
+      summary: Start a bounded setup check
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/diagnostics/checks/{id}:
+    get:
+      operationId: getDiagnosticCheck
+      summary: Read setup check result
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/integrations/lidarr:
+    delete:
+      operationId: removeLidarrConnection
+      summary: Remove the saved Lidarr connection
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Connection removed
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getLidarrConnection
+      summary: Read the saved Lidarr connection and key presence
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: saveLidarrConnection
+      summary: Test and save a Lidarr connection
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LidarrConnection' }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/integrations/lidarr/test:
+    post:
+      operationId: testLidarrConnection
+      summary: Read Lidarr version and library roots
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LidarrConnection' }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/lidarr:
+    get:
+      operationId: getLidarrCommand
+      summary: Read or refresh the recorded Lidarr command
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Refresh'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: startLidarrImport
+      summary: Preflight a completed folder and submit a Lidarr scan
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '202':
+          description: Operation accepted
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    OperatorKey: { type: http, scheme: bearer }
+    BrowserSession: { type: apiKey, in: cookie, name: soulseekarr_session }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string } }
+    TransferAction:
+      name: action
+      in: path
+      required: true
+      schema: { type: string, enum: [pause, resume, retry, cancel, discard-partials] }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 250 } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+    Sort: { name: sort, in: query, schema: { type: string, enum: [recommended, fastest, queue, name] } }
+    Filters:
+      name: filters
+      in: query
+      description: URL-encoded JSON matching the Filters schema.
+      schema: { type: string }
+    Refresh: { name: refresh, in: query, schema: { type: integer, enum: [1] } }
+    Idempotency: { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 128 } }
+    LastEventId: { name: Last-Event-ID, in: header, schema: { type: string } }
+    CSRF: { name: X-CSRF-Token, in: header, schema: { type: string } }
+  responses:
+    TrafficSettings:
+      description: Effective transfer limits and weekly schedule
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TrafficSettings' }
+    StorageSettings:
+      description: Effective storage settings
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [download_folder, incomplete_folder, share_folders]
+            properties:
+              download_folder: { type: string }
+              incomplete_folder: { type: string }
+              download_env: { type: string, description: Environment variable managing the download folder when present }
+              shares_env: { type: string, description: Environment variable managing the shared folders when present }
+              share_folders:
+                type: array
+                items: { $ref: '#/components/schemas/ShareFolder' }
+    Error:
+      description: The operation was unsuccessful.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, request_id]
+            properties:
+              code: { type: string }
+              message: { type: string }
+              request_id: { type: string }
+  schemas:
+    TrafficSettings:
+      type: object
+      required: [limits, schedule]
+      properties:
+        limits:
+          type: object
+          required: [max_downloads, max_per_peer, upload_slots, max_connections]
+          properties:
+            max_downloads: { type: integer, minimum: 1, maximum: 32 }
+            max_per_peer: { type: integer, minimum: 1, maximum: 32, description: Cannot exceed max_downloads }
+            upload_slots: { type: integer, minimum: 0, maximum: 16, description: Zero disables uploads }
+            max_connections: { type: integer, minimum: 8, maximum: 256 }
+            max_upload_kib: { type: integer, minimum: 0, maximum: 1048576, description: Aggregate KiB per second with zero for unlimited }
+            max_download_kib: { type: integer, minimum: 0, maximum: 1048576, description: Aggregate KiB per second with zero for unlimited }
+        schedule:
+          type: object
+          required: [time_zone]
+          properties:
+            enabled: { type: boolean }
+            time_zone: { type: string, description: IANA time zone or Local for the server time zone }
+            hours:
+              type: array
+              maxItems: 168
+              uniqueItems: true
+              description: Allowed hours in the week, starting at 0 for Monday 00:00 local time
+              items: { type: integer, minimum: 0, maximum: 167 }
+    ShareFolder:
+      type: object
+      required: [name, path]
+      properties:
+        name: { type: string, maxLength: 96 }
+        path: { type: string, description: Absolute folder path as seen by Soulseekarr }
+    ChatMessage:
+      type: object
+      required: [id, text, sent_at, outgoing, unread]
+      properties:
+        id: { type: integer }
+        text: { type: string }
+        sent_at: { type: string, format: date-time }
+        outgoing: { type: boolean }
+        unread: { type: boolean }
+    SessionCredentials:
+      type: object
+      properties:
+        username: { type: string }
+        password: { type: string, writeOnly: true }
+    Access:
+      type: object
+      required: [required]
+      properties:
+        required: { type: boolean }
+        username: { type: string }
+        password: { type: string, writeOnly: true }
+    APIKey:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string, maxLength: 64 }
+        scope: { type: string, enum: [operator, diagnostics, mcp_read, mcp_write] }
+    SearchRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string, minLength: 2, maxLength: 300 }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+        filters: { $ref: '#/components/schemas/Filters' }
+    Filters:
+      type: object
+      properties:
+        extensions: { type: array, items: { type: string }, maxItems: 20 }
+        text: { type: string, maxLength: 300 }
+        min_size: { type: integer, minimum: 0, format: int64 }
+        max_size: { type: integer, minimum: 0, format: int64 }
+        min_bitrate: { type: integer, minimum: 0 }
+        min_sample_rate: { type: integer, minimum: 0 }
+        min_speed: { type: integer, minimum: 0 }
+        max_queue: { type: integer, minimum: 0 }
+        free_slots: { type: boolean }
+    Peer:
+      type: object
+      required: [peer]
+      properties:
+        peer: { type: string, maxLength: 64 }
+    QueueRequest:
+      type: object
+      required: [result_ids, destination_profile]
+      oneOf:
+        - required: [search_id]
+        - required: [browse_id]
+      properties:
+        search_id: { type: string }
+        browse_id: { type: string }
+        result_ids: { type: array, items: { type: string }, minItems: 1, maxItems: 100 }
+        destination_profile: { type: string }
+    Preset:
+      type: object
+      required: [name, query]
+      properties:
+        name: { type: string, maxLength: 64 }
+        query: { type: string, maxLength: 300 }
+        filters: { $ref: '#/components/schemas/Filters' }
+        sort: { type: string }
+        view: { type: string, enum: [tracks, albums, files] }
+    LidarrConnection:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+        api_key: { type: string, writeOnly: true }
+        download_path: { type: string }
+        library_root: { type: string }
+

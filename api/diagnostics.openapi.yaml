@@ -1,0 +1,237 @@
+openapi: 3.1.0
+info:
+  title: Soulseekarr Diagnostics API
+  version: 0.1.0
+  description: Remote diagnostics contract. Requests use a diagnostics API key, an operator API key, or the app's operator session.
+security:
+  - DiagnosticsKey: []
+  - BrowserSession: []
+paths:
+  /api/v1/diagnostics:
+    get:
+      operationId: getDiagnostics
+      summary: Get the current diagnostics snapshot
+      description: Returns the last observed status without waiting for an external service.
+      responses:
+        '200':
+          description: Snapshot with check results and timestamps
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Snapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/diagnostics/checks:
+    post:
+      operationId: runDiagnosticChecks
+      summary: Run fresh checks against configured dependencies
+      description: Starts a bounded run or reuses the one currently running. Checks preserve jobs, media files, and settings.
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          description: Required for browser-session requests.
+          schema:
+            type: string
+      responses:
+        '202':
+          description: Check run accepted
+          headers:
+            Location:
+              description: URL for the accepted run
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          description: Check requests exceed the allowed rate
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/diagnostics/checks/{id}:
+    get:
+      operationId: getDiagnosticCheckRun
+      summary: Get a check run and its results
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current run state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Unknown or expired check run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    DiagnosticsKey:
+      type: http
+      scheme: bearer
+      description: API key with the diagnostics permission.
+    BrowserSession:
+      type: apiKey
+      in: cookie
+      name: soulseekarr_session
+  responses:
+    Unauthorized:
+      description: Missing or invalid key or browser session
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Insufficient permission or failed browser CSRF check
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Snapshot:
+      type: object
+      required: [observed_at, version, platform, checks, transfers, recent_issues]
+      properties:
+        observed_at:
+          type: string
+          format: date-time
+        version:
+          type: string
+        platform:
+          type: string
+          examples: [linux/amd64, linux/arm64]
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/CheckResult'
+        transfers:
+          type: object
+          required: [active, queued, needs_attention]
+          properties:
+            active:
+              type: integer
+              minimum: 0
+            queued:
+              type: integer
+              minimum: 0
+            needs_attention:
+              type: integer
+              minimum: 0
+              description: Number of jobs with a blocked download or import.
+        recent_issues:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/Issue'
+    CheckResult:
+      type: object
+      required: [name, status, checked_at, code, message]
+      properties:
+        name:
+          type: string
+          examples: [service_ready, soulseek_session, peer_listener, peer_reachability, download_storage, share_index, lidarr_path]
+        target:
+          type: string
+          description: Configured role or profile name.
+        status:
+          type: string
+          enum: [passed, warning, failed, unknown, not_configured]
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+          description: Null until the check has run.
+        last_success_at:
+          type: string
+          format: date-time
+          description: Last recorded success when the daemon tracks it, such as a login or share scan.
+        code:
+          type: string
+          examples: [low_space, permission_denied, lidarr_path_unavailable]
+        message:
+          type: string
+        action:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        free_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        reserve_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    CheckRun:
+      type: object
+      required: [id, status, requested_at]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed]
+        requested_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        result:
+          description: Present when the run completed. Individual checks can report a failure.
+          $ref: '#/components/schemas/Snapshot'
+        error:
+          description: Present when the runner itself failed.
+          $ref: '#/components/schemas/Error'
+    Issue:
+      type: object
+      required: [code, message, observed_at]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        action:
+          type: string
+        transfer_id:
+          type: string
+        request_id:
+          type: string
+        observed_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
