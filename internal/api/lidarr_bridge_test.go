@@ -21,6 +21,82 @@ import (
 	"soulseekarr/internal/engine"
 )
 
+func TestBridgeSetup(t *testing.T) {
+	off := bridgeSetup(config.LidarrBridge{BaseURL: "http://soulseekarr:8842/", IndexerKey: "indexer-fixture-key", DownloadKey: "sabnzbd-fixture-key"})
+	if off.Enabled || off.Newznab.URL != "http://soulseekarr:8842" || off.Newznab.APIPath != newznabPath || off.Newznab.APIKey != "indexer-fixture-key" || off.Newznab.Categories != "3000, 3010, 3040" {
+		t.Fatalf("newznab setup: %+v", off.Newznab)
+	}
+	if off.SABnzbd.Host != "soulseekarr" || off.SABnzbd.Port != 8842 || off.SABnzbd.URLBase != sabnzbdRoot || off.SABnzbd.APIKey != "sabnzbd-fixture-key" || off.SABnzbd.Category != app.LidarrCategory {
+		t.Fatalf("sabnzbd setup: %+v", off.SABnzbd)
+	}
+	plain := bridgeSetup(config.LidarrBridge{Enabled: true, BaseURL: "https://music.example/soulseekarr/"})
+	if plain.SABnzbd.Host != "music.example" || plain.SABnzbd.Port != 443 || plain.Newznab.URL != "https://music.example/soulseekarr" ||
+		plain.SABnzbd.URLBase != "/soulseekarr"+sabnzbdRoot {
+		t.Fatalf("default port: %+v", plain)
+	}
+	if bridgeSetup(config.LidarrBridge{BaseURL: "not a url"}).Newznab.URL != "" {
+		t.Fatal("accepted an unusable base URL")
+	}
+}
+
+func TestLidarrBridgeSettingsApplyAndPersist(t *testing.T) {
+	h, a := testServer(t, true)
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	const path = "/api/v1/integrations/lidarr"
+	type settingsView struct {
+		Bridge lidarrBridgeView `json:"bridge"`
+	}
+	initial := result[settingsView](t, call(t, h, "GET", path, nil, 200, admin)).Bridge
+	caps := newznabPath + "?t=caps&apikey=" + initial.Newznab.APIKey
+	version := sabnzbdPath + "?mode=version&apikey=" + initial.SABnzbd.APIKey
+	call(t, h, "GET", caps, nil, 404, nil)
+	call(t, h, "GET", version, nil, 404, nil)
+
+	settings := map[string]any{"enabled": true, "base_url": "http://soulseekarr:8842/", "setup_artist": "Juniper Static", "setup_album": "Night Atlas"}
+	call(t, h, "PUT", path+"/bridge", settings, 401, nil)
+	call(t, h, "PUT", path+"/bridge", map[string]any{"enabled": true, "base_url": "not-a-url"}, 400, admin)
+	call(t, h, "GET", caps, nil, 404, nil)
+	withoutURL := result[lidarrBridgeView](t, call(t, h, "PUT", path+"/bridge", map[string]any{"enabled": true}, 200, admin))
+	if !withoutURL.Enabled || withoutURL.Newznab.URL != "" || withoutURL.SABnzbd.Host != "" {
+		t.Fatal("expected bridge to enable without a configured URL")
+	}
+	call(t, h, "GET", caps, nil, 200, nil)
+	view := result[lidarrBridgeView](t, call(t, h, "PUT", path+"/bridge", settings, 200, admin))
+	if !view.Enabled || view.Newznab.URL != "http://soulseekarr:8842" || view.SetupAlbum != "Night Atlas" ||
+		view.Newznab.APIKey != initial.Newznab.APIKey || view.SABnzbd.APIKey != initial.SABnzbd.APIKey {
+		t.Fatal("the bridge settings or existing API keys were lost")
+	}
+	delete(settings, "base_url")
+	settings["setup_album"] = "Morning Atlas"
+	updated := result[lidarrBridgeView](t, call(t, h, "PUT", path+"/bridge", settings, 200, admin))
+	if updated.Newznab.URL != view.Newznab.URL || updated.SetupAlbum != "Morning Atlas" {
+		t.Fatal("saving the test album changed the existing URL override")
+	}
+	call(t, h, "GET", caps, nil, 200, nil)
+	call(t, h, "GET", version, nil, 200, nil)
+	call(t, h, "GET", newznabPath+"?t=caps", nil, 401, nil)
+
+	h, err := New(a, "test", http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := result[settingsView](t, call(t, h, "GET", path, nil, 200, admin)).Bridge
+	if restored.Newznab.URL != view.Newznab.URL || restored.SetupAlbum != "Morning Atlas" {
+		t.Fatal("the updated bridge settings were lost after restart")
+	}
+	call(t, h, "GET", caps, nil, 200, nil)
+	settings["enabled"] = false
+	call(t, h, "PUT", path+"/bridge", settings, 200, admin)
+	call(t, h, "GET", caps, nil, 404, nil)
+	call(t, h, "GET", version, nil, 404, nil)
+	call(t, h, "POST", sabnzbdPath+"?mode=addfile", nil, 404, nil)
+	settings["base_url"] = ""
+	cleared := result[lidarrBridgeView](t, call(t, h, "PUT", path+"/bridge", settings, 200, admin))
+	if cleared.Newznab.URL != "" || cleared.SABnzbd.Host != "" {
+		t.Fatal("an explicit empty URL should restore the default download links")
+	}
+}
+
 type lidarrPeerFixture struct {
 	engine.Demo
 	searches *atomic.Int32
@@ -67,9 +143,9 @@ func (f lidarrPeerFixture) Download(ctx context.Context, peer string, file engin
 func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	t.Setenv(config.DownloadDirEnv, "")
 	t.Setenv(config.ShareRootsEnv, "")
-	for _, env := range []string{"LIDARR_URL", "LIDARR_API_KEY", "LIDARR_DOWNLOAD_PATH"} {
-		t.Setenv(env, "")
-	}
+	t.Setenv(config.AdminUsernameEnv, "")
+	t.Setenv(config.AdminPasswordEnv, "")
+	t.Setenv(config.PeerPortEnv, "")
 	cfg, err := config.Load("")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +155,7 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	cfg.Transfers.IncompleteDir = filepath.Join(dir, "parts")
 	cfg.Transfers.CompletedDir = filepath.Join(dir, "complete")
 	cfg.Transfers.ReserveBytes = 0
-	cfg.LidarrBridge = config.LidarrBridge{Enabled: true, BaseURL: "http://soulseekarr.invalid:8080", SearchTimeout: time.Second,
+	cfg.LidarrBridge = config.LidarrBridge{Enabled: true, SearchTimeout: time.Second,
 		SetupArtist: "Juniper Static", SetupAlbum: "Night Atlas", IndexerKey: "indexer-fixture-key", DownloadKey: "sabnzbd-fixture-key"}
 	var searches atomic.Int32
 	var denyMP3 atomic.Bool
@@ -138,13 +214,18 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	if items := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3040&limit=1&offset=2"); len(items) != 0 {
 		t.Fatalf("unexpected second page: %+v", items)
 	}
-	link, err := url.Parse(flac[0].Enclosure.URL)
-	if err != nil || link.Host != "soulseekarr.invalid:8080" {
-		t.Fatalf("unexpected enclosure URL: %v, %v", link, err)
+	indexerURL, err := url.Parse("https://music.example/soulseekarr" + feedURL)
+	if err != nil {
+		t.Fatal(err)
 	}
+	link, err := indexerURL.Parse(flac[0].Enclosure.URL)
+	if err != nil || link.Host != indexerURL.Host || link.Scheme != indexerURL.Scheme || link.Path != indexerURL.Path || link.Query().Get("t") != "get" {
+		t.Fatalf("enclosure did not resolve to the indexer download URL: %v, %v", link, err)
+	}
+	downloadPath := newznabPath + "?" + link.RawQuery
 	stop()
 	h, a, stop = open()
-	nzb := call(t, h, "GET", link.RequestURI(), nil, 200, nil).Body.Bytes()
+	nzb := call(t, h, "GET", downloadPath, nil, 200, nil).Body.Bytes()
 	if len(a.Jobs()) != 0 {
 		t.Fatal("fetching the NZB queued a job")
 	}
@@ -192,7 +273,7 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	}
 	stop()
 	h, a, stop = open()
-	call(t, h, "GET", link.RequestURI(), nil, 410, nil)
+	call(t, h, "GET", downloadPath, nil, 410, nil)
 	replayed := add(nzb)
 	if replayed.Code != 200 || !strings.Contains(replayed.Body.String(), id) {
 		t.Fatalf("could not replay after expiry and restart: %s", replayed.Body)
@@ -236,7 +317,7 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	denyMP3.Store(true)
-	response := add(call(t, h, "GET", mp3Link.RequestURI(), nil, 200, nil).Body.Bytes())
+	response := add(call(t, h, "GET", newznabPath+"?"+mp3Link.RawQuery, nil, 200, nil).Body.Bytes())
 	if response.Code != 200 {
 		t.Fatalf("MP3 submission failed: %s", response.Body)
 	}

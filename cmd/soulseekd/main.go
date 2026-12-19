@@ -76,9 +76,6 @@ func run(cfgFile, listen string, demo bool) error {
 		}()
 		a.Start(c)
 		c.Start()
-		if cfg.APIKey == "" && cfg.HTTP.WebLoginRequired {
-			slog.Info("initial access setup uses API_TOKEN_FILE")
-		}
 	}
 	h, err := api.New(a, version, web.Handler())
 	if err != nil {

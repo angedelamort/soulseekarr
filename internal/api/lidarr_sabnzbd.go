@@ -40,8 +40,13 @@ func sabError(w http.ResponseWriter, status int, message string) {
 
 func (b *lidarrBridge) sabnzbd(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	cfg := b.current()
+	if !cfg.Enabled {
+		http.NotFound(w, r)
+		return
+	}
 	params := r.URL.Query()
-	if !equal(params.Get("apikey"), b.config.DownloadKey) {
+	if !equal(params.Get("apikey"), cfg.DownloadKey) {
 		sabError(w, http.StatusUnauthorized, "API Key Incorrect")
 		return
 	}

@@ -1,10 +1,14 @@
 http:
-  listen: 127.0.0.1:8080
+  listen: 127.0.0.1:8842
   web_login_required: true
   secure_cookies: false
+  # Set both fields to create the first browser account. Use at least 12 characters for the password.
+  admin_username: ""
+  admin_password: ""
 
 soulseek:
   username: ""
+  password: ""
   address: server.slsknet.org:2242
   listen_port: 50300
 
@@ -43,9 +47,12 @@ mcp:
   allow_mutations: false
 
 lidarr_bridge:
+  # The web UI overrides the enabled state and setup album defaults.
   enabled: false
-  base_url: http://127.0.0.1:8080
+  # Optional override for download links. Leave blank to use Lidarr's indexer URL.
+  base_url: ""
   search_timeout: 8s
   # Optional known album for Lidarr's initial indexer test.
   setup_artist: ""
   setup_album: ""
+  # API keys are created on first start and shown in Settings → Lidarr.

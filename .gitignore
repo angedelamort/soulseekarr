@@ -9,3 +9,4 @@
 **/.env
 **/secrets/
 /config.yaml
+/deploy/synology/config.yaml

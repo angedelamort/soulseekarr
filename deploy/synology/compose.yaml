@@ -6,21 +6,16 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${SOULSEEKARR_HTTP_BIND:-127.0.0.1}:${SOULSEEKARR_HTTP_PORT:-8080}:8080/tcp"
-      - "50300:50300/tcp"
+      - "${SOULSEEKARR_HTTP_PORT:-8842}:8842/tcp"
+      - "${SOULSEEKARR_PEER_PORT:-50300}:${SOULSEEKARR_PEER_PORT:-50300}/tcp"
     environment:
-      SLSK_PASSWORD_FILE: /run/secrets/slsk_password
-      API_TOKEN_FILE: /run/secrets/api_token
-      SOULSEEKARR_DOWNLOAD_DIR: ${SOULSEEKARR_DOWNLOAD_DIR:-}
-      SOULSEEKARR_SHARE_ROOTS: ${SOULSEEKARR_SHARE_ROOTS:-}
-      LIDARR_URL: ${LIDARR_URL:-}
-      LIDARR_API_KEY: ${LIDARR_API_KEY:-}
-      LIDARR_DOWNLOAD_PATH: ${LIDARR_DOWNLOAD_PATH:-}
-      LIDARR_INDEXER_API_KEY_FILE: ${LIDARR_INDEXER_API_KEY_FILE:-}
-      LIDARR_DOWNLOAD_CLIENT_API_KEY_FILE: ${LIDARR_DOWNLOAD_CLIENT_API_KEY_FILE:-}
+      SOULSEEKARR_ADMIN_USERNAME: ${SOULSEEKARR_ADMIN_USERNAME:-}
+      SOULSEEKARR_ADMIN_PASSWORD: ${SOULSEEKARR_ADMIN_PASSWORD:-}
+      SOULSEEKARR_PEER_PORT: ${SOULSEEKARR_PEER_PORT:-50300}
     volumes:
-      - ./config.yaml:/config/config.yaml:ro
-      - ./secrets:/run/secrets:ro
-      - ./data:/data
+      - ./config:/config
       - "${SOULSEEKARR_DOWNLOADS_DIR:-./downloads}:/downloads"
-      - "${SOULSEEKARR_SHARES_DIR:-./shares}:/shares/music:ro"
+      - "${SOULSEEKARR_SHARES_DIR:-./shares}:/shares:ro"
+      # Mount more libraries, then add each container path under Shares:
+      # - /volume1/music:/shares/music:ro
+      # - /volume1/audiobooks:/shares/audiobooks:ro

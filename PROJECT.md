@@ -300,7 +300,7 @@ Proposed configuration (names/defaults subject to validation):
 
 ```yaml
 http:
-  listen: 0.0.0.0:8080
+  listen: 0.0.0.0:8842
   web_login_required: true
 soulseek:
   username: ''
@@ -318,7 +318,7 @@ transfers:
   incomplete_dir: /downloads/.incomplete
   completed_dir: /downloads/complete
 storage:
-  database: /data/state.db
+  database: /config/state.db
 sharing:
   roots: []
 mcp:
@@ -327,7 +327,7 @@ lidarr_bridge:
   enabled: false
 ```
 
-Supply deployment credentials through environment variables or mounted secret files, such as SLSK_PASSWORD_FILE and the bootstrap API_TOKEN_FILE. The configuration file sets the initial web sign-in preference. Persist changes from Settings in app data. Validate configuration at startup and document precedence. Example Compose (illustrative; build must implement these settings):
+Ship a default configuration in the image and keep the edited file, SQLite database, and saved integration settings under `/config`. Put the Soulseek password in that configuration. `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` override the YAML admin account when set. Create API keys and the Lidarr connection in the app after startup. Add share folders in the app for paths mounted under `/shares`. Validate configuration at startup and document precedence. Example Compose (illustrative; build must implement these settings):
 
 ```yaml
 services:
@@ -335,22 +335,17 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - '127.0.0.1:8080:8080'
+      - '8842:8842'
       - '50300:50300/tcp'
     environment:
-      SLSK_PASSWORD_FILE: /run/secrets/slsk_password
-      API_TOKEN_FILE: /run/secrets/api_token
-    secrets: [slsk_password, api_token]
+      SOULSEEKARR_ADMIN_USERNAME: ''
+      SOULSEEKARR_ADMIN_PASSWORD: ''
+      SOULSEEKARR_PEER_PORT: '50300'
     volumes:
-      - ./data:/data
+      - ./config:/config
       - ./downloads:/downloads
-      - ./music:/shares/music:ro
+      - ./shares:/shares:ro
     init: true
-secrets:
-  slsk_password:
-    file: ./secrets/slsk_password
-  api_token:
-    file: ./secrets/api_token
 ```
 
 Configure the username and share roots separately. Verify incoming peer port and any additional protocol requirements; document NAT/port forwarding. HTTP binds to loopback on host by default; use authenticated TLS reverse proxy for remote access. Support UID/GID permissions on NAS volumes. Graceful SIGTERM: stop accepting jobs, cancel workers, persist progress, close connections and database. Provide health checks, multi-arch builds, pinned dependencies and backup/restore instructions.

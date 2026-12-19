@@ -68,6 +68,29 @@ func (d Demo) Browse(ctx context.Context, user string) ([]File, error) {
 		return demoFiles(user), nil
 	}
 }
+func (d Demo) BrowseFolder(ctx context.Context, user, folder string) ([]File, error) {
+	folder = strings.ReplaceAll(strings.TrimSpace(folder), "/", "\\")
+	if folder == "" {
+		return nil, ErrBrowseUnreadable
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(120 * time.Millisecond):
+	}
+	prefix := folder + "\\"
+	out := make([]File, 0)
+	for _, file := range demoFiles(user) {
+		dir := file.Path
+		if i := strings.LastIndexByte(dir, '\\'); i >= 0 {
+			dir = dir[:i]
+		}
+		if dir == folder || strings.HasPrefix(dir, prefix) {
+			out = append(out, file)
+		}
+	}
+	return out, nil
+}
 func (d Demo) Download(ctx context.Context, user string, f File, offset int64, w io.Writer, state func(string)) error {
 	state("remote_queued")
 	select {

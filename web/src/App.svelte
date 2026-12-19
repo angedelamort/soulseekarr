@@ -5,14 +5,15 @@
   import Transfers from './Transfers.svelte'
   import SearchResults from './SearchResults.svelte'
   import Chat from './Chat.svelte'
+  import BrowsePeers from './BrowsePeers.svelte'
   import ShareFolders from './ShareFolders.svelte'
-  import { api, setCSRF, RequestError, bytes } from './model'
-  import type { Status, ShareView, Snapshot, Job } from './model'
+  import { api, setCSRF, RequestError, bytes, title, transferFileURL } from './model'
+  import type { Status, ShareView, Snapshot, Job, BrowseTarget, PlayerTrack, StorageSettings } from './model'
 
-  type Section = 'Search' | 'Transfers' | 'Shares' | 'Chat' | 'Settings'
-  const sections: Section[] = ['Search', 'Transfers', 'Shares', 'Chat', 'Settings']
+  type Section = 'Search' | 'Transfers' | 'Browse' | 'Shares' | 'Chat' | 'Settings'
+  const sections: Section[] = ['Search', 'Transfers', 'Browse', 'Shares', 'Chat', 'Settings']
   let section = $state<Section>('Search')
-  let auth = $state<'loading' | 'login' | 'setup' | 'ready'>('loading')
+  let auth = $state<'loading' | 'login' | 'setup' | 'configure' | 'ready'>('loading')
   let loginUser = $state('')
   let loginPassword = $state('')
   let bootstrapKey = $state('')
@@ -33,7 +34,34 @@
   let selectedJob = $state('')
   let settingsPage = $state('')
   let prefill = $state('')
+  let browseTarget = $state<BrowseTarget>()
+  let destination = $state('music')
+  let destOpen = $state(false)
+  let player = $state<PlayerTrack>()
+  let storage = $state<StorageSettings>()
   let online = $derived(status?.session.state === 'connected' || status?.session.state === 'demo')
+  let destinations = $derived(status?.destinations || ['music'])
+  let needsShares = $derived(Boolean(storage && !storage.shares_env && !storage.share_folders.length))
+
+  $effect(() => {
+    if (!destinations.includes(destination)) destination = destinations[0] || ''
+  })
+  $effect(() => {
+    if (section !== 'Browse') destOpen = false
+  })
+  $effect(() => {
+    if (!destOpen) return
+    const close = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.destination-picker')) destOpen = false
+    }
+    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') destOpen = false }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', dismiss)
+    }
+  })
 
   function showError(e: unknown) { error = e instanceof Error ? e.message : 'Something went wrong.' }
   function notify(text: string, job?: string) {
@@ -43,13 +71,14 @@
   function route() {
     const [tab, id] = location.hash.slice(1).split('/')
     const next = sections.find(s => s.toLowerCase() === tab) || 'Search'
-    if (next === 'Settings' && (next !== section || settingsPage !== (id || ''))) window.scrollTo(0, 0)
+    if ((next === 'Browse' && next !== section) || (next === 'Settings' && (next !== section || settingsPage !== (id || '')))) window.scrollTo(0, 0)
     section = next
     selectedJob = section === 'Transfers' ? id || '' : ''
     settingsPage = section === 'Settings' ? id || '' : ''
     if (auth === 'ready' && section === 'Shares') void loadShares()
   }
   function find(value: string) { prefill = value; location.hash = 'search' }
+  function openBrowse(target: BrowseTarget) { browseTarget = target; location.hash = 'browse' }
   onMount(() => {
     route(); window.addEventListener('hashchange', route); void init()
     return () => {
@@ -60,10 +89,11 @@
   async function init() {
     stream?.close()
     try {
-      const s = await api<{ authenticated: boolean; required: boolean; bootstrap: boolean; csrf_token: string }>('/session')
+      const s = await api<{ authenticated: boolean; required: boolean; bootstrap: boolean; setup_with_key: boolean; csrf_token: string }>('/session')
       if (s.authenticated) { setCSRF(s.csrf_token); await enter() }
       else if (!s.required) await signIn()
-      else auth = s.bootstrap ? 'setup' : 'login'
+      else if (s.bootstrap) auth = s.setup_with_key ? 'setup' : 'configure'
+      else auth = 'login'
     } catch (e) { auth = 'login'; showError(e) }
   }
   async function signIn() {
@@ -79,6 +109,7 @@
   async function enter() {
     auth = 'ready'
     await refreshStatus()
+    await loadStorage()
     if (section === 'Shares') await loadShares()
     stream?.close()
     const events = new EventSource('/api/v1/events')
@@ -97,7 +128,9 @@
     }
     events.addEventListener('chat.updated', refreshChat)
     events.addEventListener('reset', refreshChat)
-    events.onopen = () => { refresh(); refreshChat(); updates = {type: 'reset', data: null} }
+    const refreshSearch = () => updates = { type: 'reset', data: null }
+    events.addEventListener('reset', refreshSearch)
+    events.onopen = () => { refresh(); refreshChat(); refreshSearch() }
     events.onerror = () => void refreshStatus()
     for (const event of ['search.results', 'search.finished']) {
       events.addEventListener(event, (e: MessageEvent) => updates = { type: event, data: JSON.parse(e.data).payload })
@@ -111,7 +144,12 @@
   }
   async function loadShares() {
     try { shares = await api('/shares') } catch (e) { showError(e) }
+    await loadStorage()
   }
+  async function loadStorage() {
+    try { storage = await api<StorageSettings>('/settings/storage') } catch { /* Status still works without storage hints. */ }
+  }
+  function playTrack(track: PlayerTrack) { player = track }
   async function rescan() {
     try { await api('/shares/rescan', 'POST'); await loadShares() } catch (e) { showError(e) }
   }
@@ -125,11 +163,18 @@
   async function viewJob(j: Job) { location.hash = 'transfers/' + j.id }
 </script>
 
+{#snippet notifyButton(variant: string)}
+  <button type="button" class="icon-button {variant}" aria-label="Notifications" aria-expanded={notifications} class:unread={Boolean(status?.transfers.needs_attention)} onclick={showNotices}><Icon name="bell" /></button>
+{/snippet}
+
 {#if auth !== 'ready'}
   <main class="gate">
     <section class="gate-card">
       <div class="brand"><span class="brand-icon"><Icon name="mark" /></span>Soulseekarr</div>
       {#if auth === 'loading'}<p class="muted">Opening Soulseekarr…</p>
+      {:else if auth === 'configure'}
+        <h1>Set up access</h1>
+        <p class="muted">Set <code>SOULSEEKARR_ADMIN_USERNAME</code> and <code>SOULSEEKARR_ADMIN_PASSWORD</code>, or <code>admin_username</code> and <code>admin_password</code> under <code>http</code> in the configuration, then restart Soulseekarr.</p>
       {:else}
         <h1>{auth === 'setup' ? 'Set up access' : 'Sign in'}</h1>
         <form class="stack" onsubmit={(e) => { e.preventDefault(); void signIn() }}>
@@ -151,16 +196,36 @@
           <a class:current={section === item} href={'#' + item.toLowerCase()} aria-current={section === item ? 'page' : undefined}><Icon name={item} /><span>{item}</span></a>
         {/each}
       </nav>
-      <a href="#settings" class="connection"><span class:online class="dot"></span>{status?.session.state === 'demo' ? 'Demo mode' : online ? 'Connected' : status?.session.state === 'not_configured' ? 'Setup required' : 'Soulseek offline'}</a>
+      <div class="sidebar-foot">
+        <a href="#settings" class="connection"><span class:online class="dot"></span><span class="connection-label">{status?.session.state === 'demo' ? 'Demo mode' : online ? 'Connected' : status?.session.state === 'not_configured' ? 'Setup required' : 'Soulseek offline'}</span></a>
+        {@render notifyButton('notify-sidebar')}
+      </div>
     </aside>
     <main class="workspace">
+      <h1 class="sr-only">{section}</h1>
       <header class="top">
-        <h1>{section}</h1>
-        <div class="row">
+        <div class="row page-tools">
+          {#if section === 'Browse'}
+            <div class="destination-picker" class:open={destOpen}>
+              <span class="destination-label" id="browse-destination-label">Save to</span>
+              <button type="button" class="destination-trigger" aria-labelledby="browse-destination-label" aria-haspopup="listbox" aria-expanded={destOpen} onclick={() => destOpen = !destOpen}>
+                <span>{title(destination)}</span><Icon name="chevron" size={14} />
+              </button>
+              {#if destOpen}
+                <ul class="destination-menu" role="listbox" aria-labelledby="browse-destination-label">
+                  {#each destinations as d}
+                    <li role="option" aria-selected={destination === d}>
+                      <button type="button" class:active={destination === d} onclick={() => { destination = d; destOpen = false }}>{title(d)}</button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
           {#if status?.session.state === 'demo' && section !== 'Settings'}<a class="mode-label" href="#settings">Demo mode</a>{/if}
           {#if section === 'Transfers' && status?.transfers.bytes_per_second}<span class="rate">↓ {bytes(status.transfers.bytes_per_second)}/s</span>{/if}
-          <button class="icon-button" aria-label="Notifications" class:unread={Boolean(status?.transfers.needs_attention)} onclick={showNotices}><Icon name="bell" /></button>
         </div>
+        {@render notifyButton('notify-mobile')}
       </header>
       {#if notifications}
         <section class="popover notice" aria-label="Notifications">
@@ -171,14 +236,23 @@
         </section>
       {/if}
       {#if error}<div class="alert row spread" role="alert"><span>{error}</span><button class="icon-button" aria-label="Dismiss error" onclick={() => error = ''}><Icon name="close" size={15} /></button></div>{/if}
+      {#if needsShares && section !== 'Shares' && section !== 'Settings'}
+        <div class="alert row spread wrap setup-banner" role="status">
+          <span>Set up at least one shared folder before peers can download from you.</span>
+          <a class="button" href="#shares">Set up shares</a>
+        </div>
+      {/if}
       <div hidden={section !== 'Search'} class="search-section">
-        <SearchResults {status} {online} {updates} {prefill} onPrefill={() => prefill = ''} {notify} {showError} />
+        <SearchResults {status} {online} {updates} {prefill} onPrefill={() => prefill = ''} {notify} {showError} onBrowse={openBrowse} {destinations} bind:destination />
+      </div>
+      <div hidden={section !== 'Browse'}>
+        <BrowsePeers {online} target={browseTarget} {notify} bind:destination />
       </div>
       {#if section === 'Transfers'}
         {#if status?.transfer_window?.scheduled && !status.transfer_window.allowed}
           <div class="panel schedule-notice row spread wrap"><span><strong>Paused by weekly schedule</strong> <small>Queued downloads wait for an allowed hour.</small></span><a href="#settings/schedule">Edit schedule</a></div>
         {/if}
-        <Transfers {selectedJob} {revision} {showError} {notify} {find} open={viewJob} />
+        <Transfers {selectedJob} {revision} {showError} {notify} {find} open={viewJob} onPlay={playTrack} />
       {:else if section === 'Shares'}
         <div class="stack share-page">
           <ShareFolders view={shares} demo={status?.session.state === 'demo'} {notify} {showError} onSaved={loadShares} />
@@ -193,6 +267,16 @@
         <Chat {status} revision={chatRevision} {showError} />
       {:else if section === 'Settings'}
         <Settings page={settingsPage} {status} {notify} {showError} onAccess={refreshAccess} />
+      {/if}
+      {#if player}
+        <div class="mini-player" role="region" aria-label="Now playing">
+          <div class="player-meta">
+            <strong>{player.title}</strong>
+            <small class="muted">{player.peer} · {player.format.toUpperCase()}</small>
+            <audio controls autoplay src={transferFileURL(player.job, player.file)}></audio>
+          </div>
+          <button type="button" class="icon-button" aria-label="Close player" onclick={() => player = undefined}><Icon name="close" size={16} /></button>
+        </div>
       {/if}
       {#if toast}
         <div class="toast row" role="status"><span class="positive"><Icon name="check" size={18} /></span><strong>{toast.text}</strong>{#if toast.job}<a href={'#transfers/' + toast.job} onclick={() => toast = undefined}>View transfer</a>{/if}<button class="icon-button" aria-label="Dismiss notification" onclick={() => toast = undefined}><Icon name="close" size={16} /></button></div>

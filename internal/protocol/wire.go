@@ -166,32 +166,38 @@ func (d *Decoder) Files(limit int) []File {
 	n := d.Count(limit)
 	files := make([]File, 0, min(n, d.Remaining()/21))
 	for i := 0; i < n && d.Err == nil; i++ {
-		code := d.U8()
-		f := File{Path: d.String()}
-		size := d.U64()
-		_ = d.String()
-		count := d.Count(32)
-		for j := 0; j < count; j++ {
-			key, value := d.U32(), d.U32()
-			switch key {
-			case 0:
-				f.Bitrate = &value
-			case 1:
-				f.Duration = &value
-			case 4:
-				f.SampleRate = &value
-			case 5:
-				f.BitDepth = &value
-			}
+		f := d.File()
+		if d.Err == nil {
+			files = append(files, f)
 		}
-		if code == 0 || size > math.MaxInt64 || f.Path == "" {
-			d.Err = ErrMessage
-			break
-		}
-		f.Size = int64(size)
-		files = append(files, f)
 	}
 	return files
+}
+
+func (d *Decoder) File() File {
+	code := d.U8()
+	f := File{Path: d.String()}
+	size := d.U64()
+	_ = d.String()
+	for n := d.Count(32); n > 0 && d.Err == nil; n-- {
+		key, value := d.U32(), d.U32()
+		switch key {
+		case 0:
+			f.Bitrate = &value
+		case 1:
+			f.Duration = &value
+		case 4:
+			f.SampleRate = &value
+		case 5:
+			f.BitDepth = &value
+		}
+	}
+	if code == 0 || size > math.MaxInt64 || f.Path == "" {
+		d.Err = ErrMessage
+		return File{}
+	}
+	f.Size = int64(size)
+	return f
 }
 
 func (e *Encoder) Files(files []File) {

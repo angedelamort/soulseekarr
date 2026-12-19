@@ -4,15 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"soulseekarr/internal/config"
 	"soulseekarr/internal/protocol"
 )
 
@@ -393,6 +394,100 @@ func TestNetworkSearchBrowseDownloadAndResume(t *testing.T) {
 		})
 	}
 }
+func TestBrowseReconnectsAfterPeerClosesSearchConnection(t *testing.T) {
+	server := newServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	file := File{Path: "Fixture\\Album\\Meridian.flac", Size: 10}
+	sharer, err := New(ctx, Options{Server: server.Addr().String(), Username: "fixture_share", Password: "fixture-password", AllowPrivate: true}, Hooks{
+		Shares: func() []File { return []File{file} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharer.Start()
+	defer sharer.Close()
+	client, err := New(ctx, Options{Server: server.Addr().String(), Username: "adlm_test", Password: "fixture-password", AllowPrivate: true}, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Start()
+	defer client.Close()
+	waitState(t, sharer, "connected")
+	waitState(t, client, "connected")
+	old, remote := net.Pipe()
+	defer remote.Close()
+	client.adopt("fixture_share", old)
+	go func() {
+		defer remote.Close()
+		_, _, _ = protocol.Read(remote, false)
+	}()
+	files, err := client.Browse(ctx, "fixture_share")
+	if err != nil || len(files) != 1 || files[0] != file {
+		t.Fatalf("browse after disconnect: %v, %v", files, err)
+	}
+}
+
+func TestBrowseFolderMergesRequestedDirectory(t *testing.T) {
+	server := newServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	shares := []File{
+		{Path: "Music\\Root\\keep.flac", Size: 11},
+		{Path: "Music\\Album\\a.flac", Size: 12},
+		{Path: "Music\\Album\\Disc 2\\b.flac", Size: 13},
+	}
+	sharer, err := New(ctx, Options{Server: server.Addr().String(), Username: "fixture_share", Password: "fixture-password", AllowPrivate: true}, Hooks{
+		Shares: func() []File { return shares },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharer.Start()
+	defer sharer.Close()
+	client, err := New(ctx, Options{Server: server.Addr().String(), Username: "adlm_test", Password: "fixture-password", AllowPrivate: true}, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Start()
+	defer client.Close()
+	waitState(t, sharer, "connected")
+	waitState(t, client, "connected")
+	files, err := client.BrowseFolder(ctx, "fixture_share", "Music/Album")
+	if err != nil || len(files) != 2 {
+		t.Fatalf("folder browse: %v (%d files)", err, len(files))
+	}
+	paths := map[string]bool{}
+	for _, file := range files {
+		paths[file.Path] = true
+	}
+	if !paths["Music\\Album\\a.flac"] || !paths["Music\\Album\\Disc 2\\b.flac"] || paths["Music\\Root\\keep.flac"] {
+		t.Fatalf("unexpected folder contents: %+v", files)
+	}
+}
+
+func TestBrowseDecodesAvailableFilesWhenShareExceedsLimit(t *testing.T) {
+	var listing protocol.Encoder
+	listing.U32(1)
+	listing.String("Music\\Album")
+	entries := make([]protocol.File, protocol.MaxFiles+1)
+	for i := range entries {
+		entries[i] = protocol.File{Path: fmt.Sprintf("track-%d.flac", i), Size: 20}
+	}
+	listing.Files(entries)
+	payload, err := protocol.Zip(listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := decodeShareList(payload)
+	if !errors.Is(err, ErrBrowsePartial) || len(files) != protocol.MaxFiles || files[0].Path != "Music\\Album\\track-0.flac" {
+		t.Fatalf("large browse decoded %d files: %v", len(files), err)
+	}
+	if _, err := decodeShareList([]byte("invalid reply")); !errors.Is(err, ErrBrowseUnreadable) {
+		t.Fatalf("malformed browse: %v", err)
+	}
+}
+
 func TestLoginRejected(t *testing.T) {
 	server := newServer(t, false)
 	c, err := New(context.Background(), Options{Server: server.Addr().String(), Username: "adlm_test", Password: "wrong", AllowPrivate: true}, Hooks{})
@@ -413,13 +508,13 @@ func TestLiveLogin(t *testing.T) {
 	if os.Getenv("SOULSEEKARR_LIVE_LOGIN") != "1" {
 		t.Skip("enable explicitly with a dedicated Soulseek account")
 	}
-	b, err := os.ReadFile(os.Getenv("SLSK_PASSWORD_FILE"))
-	if err != nil || len(b) == 0 {
-		t.Fatal("SLSK_PASSWORD_FILE must point to the dedicated test credential")
+	cfg, err := config.Load("../../config.yaml")
+	if err != nil || cfg.Soulseek.Username == "" || cfg.Soulseek.Password == "" {
+		t.Fatal("config.yaml must contain the dedicated Soulseek username and password")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := New(ctx, Options{Server: "server.slsknet.org:2242", Username: "adlm_test", Password: strings.TrimRight(string(b), "\r\n")}, Hooks{})
+	c, err := New(ctx, Options{Server: cfg.Soulseek.Address, Username: cfg.Soulseek.Username, Password: cfg.Soulseek.Password}, Hooks{})
 	if err != nil {
 		t.Fatal(err)
 	}

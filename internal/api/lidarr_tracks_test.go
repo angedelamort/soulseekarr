@@ -1,0 +1,115 @@
+package api
+
+import (
+	"context"
+	"encoding/xml"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"soulseekarr/internal/config"
+	"soulseekarr/internal/engine"
+)
+
+type lidarrTrackFixture struct {
+	engine.Demo
+	listings map[string][]engine.File
+}
+
+func (f lidarrTrackFixture) Search(token uint32, _ string) error {
+	for peer, files := range f.listings {
+		f.Hooks.Result(engine.Reply{Peer: peer, Token: token, Files: files[:1], Free: true})
+	}
+	return nil
+}
+
+func (f lidarrTrackFixture) Browse(_ context.Context, peer string) ([]engine.File, error) {
+	return f.listings[peer], nil
+}
+
+func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
+	files := func(names ...string) []engine.File {
+		var listing []engine.File
+		for _, name := range names {
+			listing = append(listing, engine.File{Path: `Music\Juniper Static\Night Atlas\` + name + ".flac", Size: 16})
+		}
+		return listing
+	}
+	h, _ := testServerWithNetwork(t, true, func(demo engine.Demo) engine.Network {
+		return lidarrTrackFixture{Demo: demo, listings: map[string][]engine.File{
+			"complete":  files("01 - First Light", "02 - 99 Problems", "Last Light!"),
+			"truncated": files("01. First Light", "02. 99 Problems"),
+			"wrong":     files("01. First Light", "02. 99 Problems", "03. First Light"),
+			"gaps":      files("01. First Light", "02. 99 Problems", "04. Meridian", "05. Sun", "08. Moon"),
+		}}
+	}, func(c *config.Config) {
+		c.LidarrBridge = config.LidarrBridge{Enabled: true, SearchTimeout: time.Second,
+			IndexerKey: "indexer-fixture-key", DownloadKey: "sabnzbd-fixture-key"}
+	})
+	var lookups atomic.Int32
+	var unavailable atomic.Bool
+	lidarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "catalog-api-key" {
+			t.Error("the catalog request must use the saved Lidarr API key")
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/lidarr/api/v1/system/status":
+			fmt.Fprint(w, `{"version":"3.1.6.5079"}`)
+		case "/lidarr/api/v1/rootfolder":
+			fmt.Fprint(w, `[]`)
+		case "/lidarr/api/v1/parse":
+			lookups.Add(1)
+			if got := r.URL.Query().Get("title"); got != "Juniper Static - Night Atlas [FLAC]" {
+				t.Errorf("unexpected release title %q", got)
+			}
+			fmt.Fprint(w, `{"artist":{"artistName":"Juniper Static"},"albums":[{"id":21,"title":"Night Atlas","releases":[{"id":30,"trackCount":2,"monitored":false},{"id":31,"trackCount":3,"monitored":true}]}]}`)
+		case "/lidarr/api/v1/track":
+			if got := r.URL.Query().Get("albumReleaseId"); got != "31" {
+				t.Errorf("unexpected selected release ID %q", got)
+			}
+			if unavailable.Load() {
+				http.Error(w, "Offline", http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `[{"albumId":21,"mediumNumber":1,"trackNumber":"1","title":"First Light"},
+				{"albumId":21,"mediumNumber":1,"trackNumber":"2","title":"99 Problems"},
+				{"albumId":21,"mediumNumber":1,"trackNumber":"3","title":"Last Light"}]`)
+		default:
+			t.Errorf("unexpected catalog request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer lidarr.Close()
+	readFeed := func(query string) []string {
+		t.Helper()
+		response := call(t, h, "GET", newznabPath+"?apikey=indexer-fixture-key&"+query, nil, 200, nil)
+		var feed struct {
+			Titles []string `xml:"channel>item>title"`
+		}
+		if err := xml.Unmarshal(response.Body.Bytes(), &feed); err != nil {
+			t.Fatal(err)
+		}
+		return feed.Titles
+	}
+	const albumQuery = "t=music&artist=Juniper+Static&album=Night+Atlas"
+	if items := readFeed(albumQuery); len(items) != 3 {
+		t.Fatalf("expected fallback to reject the folder with gaps, got %v", items)
+	}
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	call(t, h, "PUT", "/api/v1/integrations/lidarr", lidarrConfig{URL: lidarr.URL + "/lidarr", Key: "catalog-api-key"}, 200, admin)
+	if items := readFeed(albumQuery); len(items) != 1 || lookups.Load() != 1 {
+		t.Fatalf("expected one matching folder and one catalog lookup, got %v and %d lookups", items, lookups.Load())
+	}
+	if items := readFeed("t=search&q=Juniper+Static+Night+Atlas"); len(items) != 1 {
+		t.Fatalf("the text search should also use the catalog, got %v", items)
+	}
+	unavailable.Store(true)
+	if items := readFeed("t=music&artist=Juniper+Static"); len(items) != 3 {
+		t.Fatalf("expected the folder checks to run when Lidarr's track list is unavailable, got %v", items)
+	}
+}

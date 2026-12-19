@@ -33,10 +33,26 @@
   let newKey = $state('')
   let keyField = $state<HTMLInputElement>()
   let creatingKey = $state(false)
-  let lidarr = $state<Lidarr>({ url: '', download_path: '', library_root: '', key_saved: false })
-  let lidarrKey = $state('')
-  let lidarrBusy = $state(false)
-  let lidarrLoaded = $state(false)
+  let lidarr = $state<Lidarr>()
+  let lidarrDraft = $state({ url: '', api_key: '', download_path: '', library_root: '' })
+  let lidarrProbe = $state<Lidarr>()
+  let lidarrAction = $state<'test' | 'save' | 'remove'>()
+  let lidarrInfo = $derived(lidarrProbe ?? lidarr)
+  let lidarrURL = $derived(lidarrDraft.url.trim().replace(/\/+$/, ''))
+  let canReuseLidarrKey = $derived(!!lidarr?.key_saved && lidarrURL === lidarr.url)
+  let connectionChanged = $derived(!!lidarr && (lidarrURL !== lidarr.url || !!lidarrDraft.api_key ||
+    lidarrDraft.download_path !== lidarr.download_path || lidarrDraft.library_root !== lidarr.library_root))
+  type Bridge = {
+    enabled: boolean
+    setup_artist: string
+    setup_album: string
+    newznab: { url: string; api_path: string; api_key: string; categories: string }
+    sabnzbd: { host: string; port: number; url_base: string; api_key: string; category: string }
+  }
+  let bridge = $state<Bridge>()
+  let bridgeDraft = $state({ enabled: false, setup_artist: '', setup_album: '' })
+  let bridgeChanged = $derived(!!bridge && (bridgeDraft.enabled !== bridge.enabled ||
+    bridgeDraft.setup_artist !== bridge.setup_artist || bridgeDraft.setup_album !== bridge.setup_album))
   const permissions: Record<string, string> = {
     operator: 'Operator', diagnostics: 'Diagnostics only', mcp_read: 'MCP read', mcp_write: 'MCP read and write',
   }
@@ -57,7 +73,10 @@
         api<StorageSettings>('/settings/storage').then(value => { storage = value; downloadFolder = value.download_folder }),
         api<Access>('/access').then(value => { access = value; requireLogin = value.required; operator = value.username }),
         api<Key[]>('/api-keys').then(value => { keys = value }),
-        api<Lidarr>('/integrations/lidarr').then(value => { lidarr = value; lidarrLoaded = true }),
+        api<Lidarr & { bridge?: Bridge }>('/integrations/lidarr').then(value => {
+          setLidarr(value)
+          if (value.bridge) setBridge(value.bridge)
+        }),
         refreshChecks(),
       ])
     } catch (e) { showError(e) }
@@ -117,23 +136,66 @@
     try { await api('/api-keys/' + k.id, 'DELETE'); keys = keys.filter(x => x.id !== k.id) }
     catch (e) { showError(e) }
   }
-  async function connectLidarr(save: boolean) {
-    lidarrBusy = true
-    const body = {url: lidarr.url, api_key: lidarrKey, download_path: lidarr.download_path, library_root: lidarr.library_root}
+  function setLidarr(value: Lidarr) {
+    lidarr = value
+    lidarrDraft = { url: value.url, api_key: '', download_path: value.download_path, library_root: value.library_root }
+    lidarrProbe = undefined
+  }
+  async function testLidarr() {
+    lidarrAction = 'test'
+    lidarrProbe = undefined
     try {
-      lidarr = await api<Lidarr>('/integrations/lidarr' + (save ? '' : '/test'), save ? 'PUT' : 'POST', body)
-      if (save) lidarrKey = ''
-      notify(save ? 'Lidarr connection saved' : 'Connected to Lidarr ' + lidarr.version)
+      lidarrProbe = await api<Lidarr>('/integrations/lidarr/test', 'POST', lidarrDraft)
+      notify('Connected to Lidarr ' + lidarrProbe.version)
     } catch (e) { showError(e) }
-    finally { lidarrBusy = false }
+    finally { lidarrAction = undefined }
+  }
+  function setBridge(value: Bridge) {
+    bridge = value
+    bridgeDraft = {
+      enabled: value.enabled,
+      setup_artist: value.setup_artist,
+      setup_album: value.setup_album,
+    }
+  }
+  async function saveLidarrSettings() {
+    if (lidarrAction || (!connectionChanged && !bridgeChanged)) return
+    lidarrAction = 'save'
+    let connectionSaved = false
+    try {
+      if (connectionChanged) {
+        setLidarr(await api<Lidarr>('/integrations/lidarr', 'PUT', lidarrDraft))
+        connectionSaved = true
+      }
+      if (bridgeChanged) setBridge(await api<Bridge>('/integrations/lidarr/bridge', 'PUT', bridgeDraft))
+      notify('Lidarr settings saved')
+    } catch (e) {
+      if (connectionSaved) notify('Lidarr connection saved')
+      showError(e)
+    } finally { lidarrAction = undefined }
+  }
+  async function copyBridge(value: string, name: string, field: Element | null) {
+    try {
+      await navigator.clipboard.writeText(value)
+      notify(name + ' copied')
+    } catch {
+      const selection = window.getSelection()
+      if (!field || !selection) return
+      const range = document.createRange()
+      range.selectNodeContents(field)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      notify(name + ' selected. Copy it from the page.')
+    }
   }
   async function removeLidarr() {
+    lidarrAction = 'remove'
     try {
       await api('/integrations/lidarr', 'DELETE')
-      lidarr = { url: '', download_path: '', library_root: '', key_saved: false }
-      lidarrKey = ''
+      setLidarr({ url: '', download_path: '', library_root: '', key_saved: false })
       notify('Lidarr connection removed')
     } catch (e) { showError(e) }
+    finally { lidarrAction = undefined }
   }
 </script>
 <div class="settings-page">
@@ -155,9 +217,9 @@
             <strong class:positive={status?.session.state === 'connected'}>{status ? connectionLabels[status.session.state] || title(status.session.state) : 'Loading connection…'}</strong>
             {#if status?.session.state === 'demo'}
               <p class="muted">Search, browse, downloads and chat use local samples. Live peers and uploads need a Soulseek connection.</p>
-              <p class="muted">To go live, set <code>soulseek.username</code> and <code>SLSK_PASSWORD_FILE</code>, then start Soulseekarr with your config file.</p>
+              <p class="muted">To go live, set <code>soulseek.username</code> and <code>soulseek.password</code> in the configuration, then restart Soulseekarr.</p>
             {:else if status?.session.state === 'not_configured'}
-              <p class="muted">Set <code>soulseek.username</code> and <code>SLSK_PASSWORD_FILE</code>, then restart Soulseekarr with your config file.</p>
+              <p class="muted">Set <code>soulseek.username</code> and <code>soulseek.password</code> in the configuration, then restart Soulseekarr.</p>
             {:else if status?.session.username}
               <p class="muted">{status.session.username}{status.session.port ? ' · Peer port ' + status.session.port : ''}</p>
             {/if}
@@ -220,20 +282,99 @@
       </section>
     {:else if selected === 'lidarr'}
       <section class="settings-view" aria-labelledby="settings-lidarr">
-        <header class="settings-intro row spread wrap">
-          <div><h2 id="settings-lidarr">Lidarr</h2><p class="muted">Import completed downloads from Transfers.</p></div>
-          {#if lidarr.version}<span class="positive">Connected · Lidarr {lidarr.version}</span>{:else if lidarr.key_saved}<span class="positive">Connection saved</span>{/if}
+        <header class="settings-intro">
+          <h2 id="settings-lidarr">Lidarr</h2>
+          <p class="muted">Let Lidarr search Soulseek and send downloads to Soulseekarr.</p>
         </header>
-        {#if lidarrLoaded}
-          <form class="settings-form" onsubmit={(e) => { e.preventDefault(); void connectLidarr(true) }}>
-            <label class="settings-field"><span>Lidarr URL</span><input type="url" placeholder="http://lidarr:8686" bind:value={lidarr.url} required /></label>
-            <label class="settings-field"><span>Lidarr API key</span><input type="password" bind:value={lidarrKey} placeholder={lidarr.key_saved ? 'Key saved' : 'Enter API key'} autocomplete="off" /></label>
-            <label class="settings-field"><span>Download path in Lidarr</span><input bind:value={lidarr.download_path} placeholder={storage?.download_folder || '/downloads/complete'} /></label>
-            {#if lidarr.roots?.length}<label class="settings-field"><span>Library root</span><select bind:value={lidarr.library_root}><option value="">Default Lidarr match</option>{#each lidarr.roots as r (r.id)}<option value={r.path}>{r.name || r.path}</option>{/each}</select></label>{/if}
-            <div class="settings-actions row wrap"><button type="button" disabled={lidarrBusy || !lidarr.url} onclick={() => connectLidarr(false)}>Test connection</button><button class="primary" disabled={lidarrBusy}>Save connection</button>{#if lidarr.key_saved}<button type="button" disabled={lidarrBusy} onclick={removeLidarr}>Remove connection</button>{/if}</div>
+        {#if lidarr}
+          <form class="settings-form" onsubmit={(e) => { e.preventDefault(); void saveLidarrSettings() }}>
+            <section class="settings-form" aria-labelledby="lidarr-connection">
+              <div>
+                <h3 id="lidarr-connection">Connect to Lidarr (optional)</h3>
+                <p class="muted">Check album track lists before a grab and import completed downloads from the Transfers page.</p>
+              </div>
+              <label class="settings-field">
+                <span>Lidarr URL</span>
+                <input type="url" placeholder="http://lidarr:8686" bind:value={lidarrDraft.url} required={connectionChanged}
+                  disabled={!!lidarrAction} oninput={() => { lidarrProbe = undefined }} />
+              </label>
+              <label class="settings-field">
+                <span>Lidarr API key</span>
+                <input type="password" bind:value={lidarrDraft.api_key} placeholder={canReuseLidarrKey ? 'Key saved' : 'Enter API key'}
+                  required={connectionChanged && !canReuseLidarrKey} disabled={!!lidarrAction} oninput={() => { lidarrProbe = undefined }} autocomplete="off" />
+              </label>
+              <label class="settings-field"><span>Download path in Lidarr</span><input bind:value={lidarrDraft.download_path} placeholder={storage?.download_folder || '/downloads/complete'} disabled={!!lidarrAction} /></label>
+              {#if lidarrInfo?.roots?.length}<label class="settings-field"><span>Library root</span><select bind:value={lidarrDraft.library_root} disabled={!!lidarrAction}><option value="">Default Lidarr match</option>{#each lidarrInfo.roots as r (r.id)}<option value={r.path}>{r.name || r.path}</option>{/each}</select></label>{/if}
+              <div class="row wrap">
+                <button type="button" disabled={!!lidarrAction || !lidarrURL} onclick={testLidarr}>{lidarrAction === 'test' ? 'Testing…' : 'Test connection'}</button>
+                {#if lidarr.key_saved}<button type="button" disabled={!!lidarrAction} onclick={removeLidarr}>Remove connection</button>{/if}
+              </div>
+              {#if lidarrInfo?.version}<p class="positive">Connected · Lidarr {lidarrInfo.version}</p>{:else if lidarr.key_saved}<p class="positive">Connection saved</p>{/if}
+            </section>
+            {#if bridge}
+              <section class="settings-form lidarr-bridge-settings" aria-label="Lidarr bridge">
+                {#snippet bridgeField(label: string, value: string, copyName?: string)}
+                  <div class="bridge-row">
+                    <dt>{label}</dt>
+                    <dd><code>{value}</code>{#if copyName}<button type="button" aria-label={'Copy ' + copyName} onclick={(e) => copyBridge(value, copyName, e.currentTarget.previousElementSibling)}>Copy</button>{/if}</dd>
+                  </div>
+                {/snippet}
+                <label class="check-label"><input type="checkbox" bind:checked={bridgeDraft.enabled} disabled={!!lidarrAction} /> Enable Lidarr bridge</label>
+                {#if bridgeDraft.enabled}
+                  <p class="muted">In Lidarr, turn on <strong>Show Advanced</strong> and add the download client first. Copy the generated API key from each card into its matching Lidarr entry.</p>
+                  {#if !bridge.newznab.url}
+                    <p class="muted">Replace <code>{'<host-here>'}</code> with the Soulseekarr hostname or IP address reachable from Lidarr. Adjust the port and protocol to match your setup.</p>
+                  {/if}
+                  <div class="bridge-grid">
+                    <section class="bridge-card" aria-labelledby="bridge-sabnzbd">
+                      <h3 id="bridge-sabnzbd">SABnzbd download client</h3>
+                      <p class="muted">Settings → Download Clients → Add → SABnzbd</p>
+                      <dl>
+                        {@render bridgeField('Host', bridge.sabnzbd.host || '<host-here>', bridge.sabnzbd.host ? 'SABnzbd host' : undefined)}
+                        {@render bridgeField('Port', String(bridge.sabnzbd.port || 8842))}
+                        {@render bridgeField('Use SSL', bridge.newznab.url ? (bridge.newznab.url.startsWith('https:') ? 'On' : 'Off') : 'On for HTTPS')}
+                        {@render bridgeField('URL Base', bridge.sabnzbd.url_base, 'SABnzbd URL base')}
+                        {@render bridgeField('API Key', bridge.sabnzbd.api_key, 'SABnzbd API key')}
+                        {@render bridgeField('Category', bridge.sabnzbd.category, 'SABnzbd category')}
+                      </dl>
+                      <p class="muted">Click <strong>Test</strong>, then <strong>Save</strong>.</p>
+                    </section>
+                    <section class="bridge-card" aria-labelledby="bridge-newznab">
+                      <h3 id="bridge-newznab">Newznab indexer</h3>
+                      <p class="muted">Settings → Indexers → Add → Newznab</p>
+                      <dl>
+                        {@render bridgeField('URL', bridge.newznab.url || 'http://<host-here>:8842', bridge.newznab.url ? 'Newznab URL' : undefined)}
+                        {@render bridgeField('API Path', bridge.newznab.api_path, 'Newznab API path')}
+                        {@render bridgeField('API Key', bridge.newznab.api_key, 'Newznab API key')}
+                        {@render bridgeField('Categories', bridge.newznab.categories)}
+                        {@render bridgeField('Download Client', 'The SABnzbd entry above')}
+                        {@render bridgeField('Interactive Search', 'On')}
+                        {@render bridgeField('RSS', 'Off')}
+                      </dl>
+                      <p class="muted">For a fresh indexer, save a test album below before clicking <strong>Test</strong> and <strong>Save</strong> in Lidarr.</p>
+                    </section>
+                  </div>
+                  <p class="muted">Enable <strong>Completed Download Handling</strong> in Lidarr. Mount Soulseekarr’s completed-download folder in Lidarr at the same path, or add a <strong>Remote Path Mapping</strong> for the SABnzbd host when the paths differ.</p>
+                  <div>
+                    <h3>Newznab test album</h3>
+                    <p id="bridge-album-help" class="muted">Lidarr needs at least one result to pass the indexer test. Pick an artist and album that Soulseek can find.</p>
+                  </div>
+                  <label class="settings-field"><span>Test artist</span><input bind:value={bridgeDraft.setup_artist} disabled={!!lidarrAction} aria-describedby="bridge-album-help" /></label>
+                  <label class="settings-field"><span>Test album</span><input bind:value={bridgeDraft.setup_album} disabled={!!lidarrAction} aria-describedby="bridge-album-help" /></label>
+                {/if}
+              </section>
+            {:else}
+              <p class="muted">Bridge settings are unavailable.</p>
+            {/if}
+            <div class="settings-actions">
+              <button type="submit" class="primary" disabled={!!lidarrAction || (!connectionChanged && !bridgeChanged)}>
+                {lidarrAction === 'save' ? 'Saving…' : 'Save settings'}
+              </button>
+            </div>
           </form>
-        {:else}<p class="muted">Loading Lidarr settings…</p>{/if}
-        <div class="settings-field"><strong>Torznab</strong><p class="muted">Using a Soulseek Torznab indexer in Lidarr also requires a compatible download client.</p></div>
+        {:else}
+          <p class="muted">Loading Lidarr settings…</p>
+        {/if}
       </section>
     {:else if selected === 'diagnostics'}
       <section class="settings-view" aria-labelledby="settings-diagnostics">

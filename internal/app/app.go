@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -79,6 +80,9 @@ func Open(ctx context.Context, cfg config.Config) (*Service, error) {
 	}
 	if err == nil {
 		err = s.loadJobs()
+	}
+	if err == nil {
+		err = s.ensureLidarrKeys()
 	}
 	if err != nil {
 		cancel()
@@ -211,6 +215,52 @@ func (e *Events) Since(last uint64) ([]Event, uint64, <-chan struct{}, bool) {
 		}
 	}
 	return out, e.next, e.notify, false
+}
+
+type lidarrBridgeKeys struct {
+	Indexer  string `json:"indexer"`
+	Download string `json:"download"`
+}
+
+func (s *Service) ensureLidarrKeys() error {
+	b := &s.Config.LidarrBridge
+	if b.IndexerKey != "" || b.DownloadKey != "" {
+		return nil
+	}
+	var saved lidarrBridgeKeys
+	err := s.GetSetting("lidarr_bridge_keys", &saved)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && config.ValidLidarrKey(saved.Indexer) && config.ValidLidarrKey(saved.Download) && saved.Indexer != saved.Download {
+		b.IndexerKey, b.DownloadKey = saved.Indexer, saved.Download
+		return nil
+	}
+	if err == nil {
+		slog.Warn("replacing stored Lidarr bridge keys because they are missing or invalid")
+	}
+	indexer, err := randomToken()
+	if err != nil {
+		return err
+	}
+	download, err := randomToken()
+	if err != nil {
+		return err
+	}
+	saved = lidarrBridgeKeys{Indexer: indexer, Download: download}
+	if err = s.SetSetting("lidarr_bridge_keys", saved); err != nil {
+		return err
+	}
+	b.IndexerKey, b.DownloadKey = saved.Indexer, saved.Download
+	slog.Info("created Lidarr indexer and download-client API keys")
+	return nil
+}
+func randomToken() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 func (s *Service) GetSetting(key string, out any) error {
 	var b []byte

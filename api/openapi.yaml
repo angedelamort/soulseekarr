@@ -385,6 +385,36 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/StorageSettings' }
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/filesystem:
+    get:
+      operationId: listFilesystemDirectories
+      summary: List local directories on the Soulseekarr server for path pickers
+      parameters:
+        - name: path
+          in: query
+          required: false
+          schema: { type: string }
+          description: Absolute folder path. Omit for roots and the completed-download folder.
+      responses:
+        '200':
+          description: Directory listing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  path: { type: string }
+                  parent: { type: string }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, path]
+                      properties:
+                        name: { type: string }
+                        path: { type: string }
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/chat:
     get:
       operationId: listConversations
@@ -582,7 +612,7 @@ paths:
         default: { $ref: '#/components/responses/Error' }
     get:
       operationId: getLidarrConnection
-      summary: Read the saved Lidarr connection and key presence
+      summary: Read the saved Lidarr connection and bridge setup
       responses:
         '200':
           description: Success
@@ -625,6 +655,31 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/integrations/lidarr/bridge:
+    put:
+      operationId: saveLidarrBridge
+      summary: Save and apply Lidarr bridge settings
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                base_url: { type: string, description: Optional URL override for download links. Omit to keep the current setting or pass an empty string to use the Newznab request URL. }
+                setup_artist: { type: string }
+                setup_album: { type: string }
+      responses:
+        '200':
+          description: Applied settings and Newznab and SABnzbd connection details
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/transfers/{id}/lidarr:
     get:
       operationId: getLidarrCommand
@@ -651,6 +706,23 @@ paths:
           content:
             application/json:
               schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/files/{file}/content:
+    get:
+      operationId: getTransferFileContent
+      summary: Stream a completed transfer file for in-browser playback
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: File bytes
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:

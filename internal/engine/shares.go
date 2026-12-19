@@ -10,10 +10,22 @@ import (
 	"soulseekarr/internal/protocol"
 )
 
+var (
+	ErrBrowseUnreachable  = errors.New("could not connect to the peer")
+	ErrBrowseDisconnected = errors.New("peer disconnected during browse")
+	ErrBrowseUnreadable   = errors.New("unreadable peer share list")
+	ErrBrowsePartial      = errors.New("peer share list exceeds the file limit")
+)
+
+type browseResult struct {
+	files []File
+	err   error
+}
+
 func (c *Client) Browse(ctx context.Context, user string) ([]File, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	ch := make(chan []File, 1)
+	ch := make(chan browseResult, 1)
 	c.mu.Lock()
 	if c.browses[user] != nil || len(c.browses) >= 8 {
 		c.mu.Unlock()
@@ -22,20 +34,81 @@ func (c *Client) Browse(ctx context.Context, user string) ([]File, error) {
 	c.browses[user] = ch
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.browses, user); c.mu.Unlock() }()
-	p, err := c.control(ctx, user)
-	if err != nil {
-		return nil, err
+	for range 2 {
+		p, err := c.control(ctx, user)
+		if err != nil {
+			if errors.Is(err, ErrOffline) || errors.Is(err, ErrBusy) {
+				return nil, err
+			}
+			return nil, ErrBrowseUnreachable
+		}
+		if err := p.send(false, 4, nil); err != nil {
+			p.Close()
+		}
+		select {
+		case result := <-ch:
+			return result.files, result.err
+		case <-p.done:
+			// A peer may close its search connection just as we request its shares.
+			select {
+			case result := <-ch:
+				return result.files, result.err
+			default:
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	if err = p.send(false, 4, nil); err != nil {
-		return nil, err
-	}
-	select {
-	case files := <-ch:
-		return files, nil
-	case <-ctx.Done():
-		return nil, errors.New("peer browse timed out")
-	}
+	return nil, ErrBrowseDisconnected
 }
+
+func (c *Client) BrowseFolder(ctx context.Context, user, folder string) ([]File, error) {
+	folder = strings.ReplaceAll(strings.TrimSpace(folder), "/", "\\")
+	if user == "" || folder == "" || len(folder) > 512 || strings.Contains(folder, "..") || strings.ContainsAny(folder, "\x00\r\n") {
+		return nil, ErrBrowseUnreadable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	token := newToken()
+	ch := make(chan browseResult, 1)
+	c.mu.Lock()
+	if len(c.folderBrowses) >= 8 {
+		c.mu.Unlock()
+		return nil, ErrBusy
+	}
+	c.folderBrowses[token] = ch
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); delete(c.folderBrowses, token); c.mu.Unlock() }()
+	for range 2 {
+		p, err := c.control(ctx, user)
+		if err != nil {
+			if errors.Is(err, ErrOffline) || errors.Is(err, ErrBusy) {
+				return nil, err
+			}
+			return nil, ErrBrowseUnreachable
+		}
+		var req protocol.Encoder
+		req.U32(token)
+		req.String(folder)
+		if err := p.send(false, 36, req); err != nil {
+			p.Close()
+		}
+		select {
+		case result := <-ch:
+			return result.files, result.err
+		case <-p.done:
+			select {
+			case result := <-ch:
+				return result.files, result.err
+			default:
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, ErrBrowseDisconnected
+}
+
 func (c *Client) browseReply(user string, b []byte) {
 	c.mu.Lock()
 	ch := c.browses[user]
@@ -43,25 +116,73 @@ func (c *Client) browseReply(user string, b []byte) {
 	if ch == nil {
 		return
 	}
-	buf, err := protocol.Unzip(b)
-	if err != nil {
+	files, err := decodeShareList(b)
+	select {
+	case ch <- browseResult{files, err}:
+	default:
+	}
+}
+
+func (c *Client) folderBrowseReply(b []byte) {
+	files, token, err := decodeFolderContents(b)
+	c.mu.Lock()
+	ch := c.folderBrowses[token]
+	c.mu.Unlock()
+	if ch == nil {
 		return
 	}
+	select {
+	case ch <- browseResult{files, err}:
+	default:
+	}
+}
+
+func decodeShareList(b []byte) ([]File, error) {
+	buf, err := protocol.Unzip(b)
+	if err != nil {
+		return nil, ErrBrowseUnreadable
+	}
+	files, err := decodeShareFolders(protocol.Decode(buf))
+	return files, err
+}
+
+func decodeFolderContents(b []byte) ([]File, uint32, error) {
+	buf, err := protocol.Unzip(b)
+	if err != nil {
+		return nil, 0, ErrBrowseUnreadable
+	}
 	d := protocol.Decode(buf)
+	token, root := d.U32(), d.String()
+	if d.Err != nil || token == 0 {
+		return nil, 0, ErrBrowseUnreadable
+	}
+	_ = root
+	files, err := decodeShareFolders(d)
+	return files, token, err
+}
+
+func decodeShareFolders(d *protocol.Decoder) ([]File, error) {
 	files := make([]File, 0)
-	for n := d.Count(protocol.MaxFiles); n > 0 && d.Err == nil; n-- {
+	for i, n := uint32(0), d.U32(); i < n && d.Err == nil; i++ {
+		if i >= protocol.MaxFiles {
+			return files, ErrBrowsePartial
+		}
 		folder := d.String()
-		for _, item := range d.Files(protocol.MaxFiles - len(files)) {
-			item.Path = folder + "\\" + item.Path
+		for n := d.U32(); n > 0 && d.Err == nil; n-- {
+			if len(files) >= protocol.MaxFiles {
+				return files, ErrBrowsePartial
+			}
+			item := d.File()
+			if folder != "" {
+				item.Path = folder + "\\" + item.Path
+			}
 			files = append(files, File(item))
 		}
 	}
-	if d.Err == nil {
-		select {
-		case ch <- files:
-		default:
-		}
+	if d.Err != nil {
+		return nil, ErrBrowseUnreadable
 	}
+	return files, nil
 }
 func (c *Client) sendShares(p *peer, folder *string, t uint32, path string) {
 	dirs := map[string][]protocol.File{}

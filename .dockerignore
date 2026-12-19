@@ -12,6 +12,8 @@
 !api/**
 !migrations/
 !migrations/**
+!deploy/
+!deploy/**
 **/node_modules
 **/dist
 web/assets/build

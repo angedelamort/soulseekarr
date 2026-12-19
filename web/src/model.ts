@@ -62,8 +62,18 @@ export type ChatMessage = { id: number; text: string; sent_at: string; outgoing:
 export type Check = { name: string; status: string; message: string; action?: string; free_bytes?: number; checked_at?: string }
 export type Snapshot = { checks: Check[]; recent_issues: { transfer_id: string; message: string }[] }
 export type Preset = { id: string; name: string; query: string; sort: string; view: View; filters: Filters }
-export type Browse = { id: string; peer: string; status: string; files: Result[]; error?: string }
+export type Browse = { id: string; peer: string; status: 'running' | 'completed' | 'partial' | 'failed'; files: Result[]; error?: string; created_at: string }
+export type BrowseTarget = { peer: string; folder?: string }
+export type DirListing = { path?: string; parent?: string; entries: { name: string; path: string }[] }
+export type PlayerTrack = { job: string; file: string; title: string; peer: string; format: string }
 export type View = 'tracks' | 'albums' | 'files'
+export const audioFormats = ['flac', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'opus', 'ape', 'alac'] as const
+export function playableFormat(format: string) {
+  return ['flac', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'opus'].includes(format.toLowerCase())
+}
+export function transferFileURL(job: string, file: string) {
+  return '/api/v1/transfers/' + encodeURIComponent(job) + '/files/' + encodeURIComponent(file) + '/content'
+}
 export type Access = { required: boolean; username: string }
 export type Key = { id: string; name: string; scope: string; key?: string }
 export let csrf = ''
@@ -82,6 +92,19 @@ export async function api<T>(url: string, method = 'GET', body?: unknown, header
     throw new RequestError(err.message || 'The request failed.', res.status)
   }
   return res.status === 204 ? undefined as T : res.json()
+}
+export function createTransferQueue() {
+  let fingerprint = ''
+  let key = ''
+  return (source: { search_id: string } | { browse_id: string }, files: Result[], destination: string) => {
+    const request = { ...source, result_ids: files.map(file => file.id), destination_profile: destination }
+    const next = JSON.stringify(request)
+    if (next !== fingerprint) {
+      fingerprint = next
+      key = crypto.randomUUID?.() || Date.now() + '-' + Math.random()
+    }
+    return api<Job>('/transfers', 'POST', request, { 'Idempotency-Key': key })
+  }
 }
 export function bytes(n: number): string {
   if (n < 1024) return n + ' B'
@@ -128,7 +151,7 @@ export function groups(rows: Result[], view: View): Group[] {
     const name = view === 'albums' ? folder || f.name : view === 'tracks' ? track : f.name
     const context = view === 'albums' ? artist : [artist, folder].filter(Boolean).join(' · ')
     const normalized = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
-    const identity = view === 'files' || !artist ? f.id : [normalized(name), normalized(context), ...(view === 'tracks' ? [f.duration == null ? f.id : String(Math.round(f.duration / 3))] : [])].join('\t')
+    const identity = view === 'albums' && artist ? [normalized(name), normalized(context)].join('\t') : f.id
     const existing = out.get(identity)
     if (existing) existing.rows.push(f)
     else out.set(identity, { id: identity, name, sub: context, rows: [f] })

@@ -19,9 +19,14 @@ import (
 	"soulseekarr/internal/engine"
 )
 
-func testServer(t *testing.T, required bool) (http.Handler, *app.Service) {
+func testServer(t *testing.T, required bool, configure ...func(*config.Config)) (http.Handler, *app.Service) {
 	t.Helper()
-	for _, k := range []string{"API_TOKEN", "API_TOKEN_FILE", "LIDARR_URL", "LIDARR_API_KEY", "LIDARR_DOWNLOAD_PATH", "SLSK_PASSWORD", "SLSK_PASSWORD_FILE", config.ShareRootsEnv, config.DownloadDirEnv} {
+	return testServerWithNetwork(t, required, func(d engine.Demo) engine.Network { return d }, configure...)
+}
+
+func testServerWithNetwork(t *testing.T, required bool, network func(engine.Demo) engine.Network, configure ...func(*config.Config)) (http.Handler, *app.Service) {
+	t.Helper()
+	for _, k := range []string{config.AdminUsernameEnv, config.AdminPasswordEnv, config.PeerPortEnv, config.ShareRootsEnv, config.DownloadDirEnv} {
 		t.Setenv(k, "")
 	}
 	c, err := config.Load("")
@@ -35,6 +40,9 @@ func testServer(t *testing.T, required bool) (http.Handler, *app.Service) {
 	c.Transfers.ReserveBytes = 0
 	c.APIKey = "fixture-admin-key"
 	c.HTTP.WebLoginRequired = required
+	for _, apply := range configure {
+		apply(&c)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	a, err := app.Open(ctx, c)
@@ -42,7 +50,7 @@ func testServer(t *testing.T, required bool) (http.Handler, *app.Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.Close() })
-	a.Start(engine.Demo{Ctx: ctx, Hooks: a.Hooks()})
+	a.Start(network(engine.Demo{Ctx: ctx, Hooks: a.Hooks()}))
 	h, err := New(a, "test", http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +59,12 @@ func testServer(t *testing.T, required bool) (http.Handler, *app.Service) {
 }
 
 func TestOperatorCanConfigureStorageAndChat(t *testing.T) {
-	h, a := testServer(t, true)
+	shared := t.TempDir()
+	configFile := filepath.Join(shared, "instance.yaml")
+	if err := os.WriteFile(configFile, []byte("http:\n  admin_password: fixture-password\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, a := testServer(t, true, func(c *config.Config) { c.SourceFile = configFile })
 	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
 	key := func(scope string) map[string]string {
 		k := result[map[string]any](t, call(t, h, "POST", "/api/v1/api-keys", map[string]string{"name": scope, "scope": scope}, 201, admin))
@@ -69,7 +82,7 @@ func TestOperatorCanConfigureStorageAndChat(t *testing.T) {
 	}
 	traffic.Schedule.Hours = []int{168}
 	call(t, h, "PUT", "/api/v1/settings/traffic", traffic, 400, operator)
-	completed, shared := t.TempDir(), t.TempDir()
+	completed := t.TempDir()
 	if err := os.WriteFile(filepath.Join(shared, "example.flac"), []byte("demo"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +167,38 @@ func TestAccessDiagnosticsAndRevocation(t *testing.T) {
 	call(t, h, "GET", "/api/v1/diagnostics", nil, 200, diag)
 	call(t, h, "DELETE", "/api/v1/api-keys/"+k["id"].(string), nil, 204, admin)
 	call(t, h, "GET", "/api/v1/diagnostics", nil, 401, diag)
+}
+
+func TestConfiguredAdminInitializesBrowserAccess(t *testing.T) {
+	h, a := testServer(t, true, func(c *config.Config) {
+		c.APIKey = ""
+		c.HTTP.AdminUsername = "first-admin"
+		c.HTTP.AdminPassword = "initial-fixture-password"
+	})
+	session := result[map[string]any](t, call(t, h, "GET", "/api/v1/session", nil, 200, nil))
+	if session["required"] != true || session["bootstrap"] != false || session["setup_with_key"] != false {
+		t.Fatalf("expected the regular browser login screen, got %+v", session)
+	}
+	var saved access
+	if err := a.GetSetting("access", &saved); err != nil || saved.Username != "first-admin" || len(saved.Hash) == 0 || len(saved.Salt) == 0 {
+		t.Fatalf("initial browser credentials were not saved: %v", err)
+	}
+	initial := map[string]string{"username": "first-admin", "password": "initial-fixture-password"}
+	login := call(t, h, "POST", "/api/v1/session", initial, 200, nil)
+	loginBody := result[map[string]any](t, login)
+	operator := map[string]string{
+		"Cookie":       "soulseekarr_session=" + login.Result().Cookies()[0].Value,
+		"X-CSRF-Token": loginBody["csrf_token"].(string),
+	}
+	updated := map[string]any{"required": true, "username": "updated-admin", "password": "updated-fixture-password"}
+	call(t, h, "PUT", "/api/v1/access", updated, 200, operator)
+
+	h, err := New(a, "test", http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, h, "POST", "/api/v1/session", initial, 401, nil)
+	call(t, h, "POST", "/api/v1/session", map[string]string{"username": "updated-admin", "password": "updated-fixture-password"}, 200, nil)
 }
 func eventually(t *testing.T, fn func() bool) {
 	t.Helper()

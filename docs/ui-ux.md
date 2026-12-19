@@ -7,6 +7,7 @@ Open directly to Search when browser sign-in is disabled. Otherwise show the use
 | Page | What belongs there |
 | --- | --- |
 | **Search** | Query, Tracks, Albums, and Files views, filters, peer browse, and queueing. Returning from another page restores the current search, scroll anchor, and selection while the results are retained. |
+| **Browse** | Navigate peer shares, queue single files or a selection, and reopen favorite peers saved in this browser. Share requests continue when another section is open. |
 | **Transfers** | Downloads in Active, Queued, Completed, and Needs attention. Select a job to inspect files and controls. |
 | **Shares** | Configured roots, visibility, indexed files, last scan, rescan, and uploads. |
 | **Settings** | Connection and port status, configured limits, destination profiles, and diagnostics. **Access** manages browser sign-in and API keys. **Integrations → Lidarr** manages the optional connection and import defaults. |
@@ -39,15 +40,15 @@ Save a named preset from the current query, filters, sort, and view. Selecting a
 
 ### Finding tracks and related files
 
-Add a compact **Tracks / Albums / Files** switch above the results. Open music search in the grouped Tracks view on first use and remember the operator’s last chosen view. Switching views reuses the search already in progress.
+Add a compact **Tracks / Albums / Files** switch above the results. Open music search in Tracks on first use and remember the operator’s last chosen view. Switching views reuses the search already in progress.
 
-- **Tracks** brings likely copies into one expandable row. For example, “Meridian · Juniper Static” can show “4 sources”. Count distinct peers, and show format variants within the expanded row so the operator can compare the FLAC and MP3 offers. Keep live versions, remixes, and known remasters visible as distinct versions. Leave ambiguous matches in their own rows. The queue action shows exactly which source will be used.
+- **Tracks** shows each result in its own row with a short title, peer, and format. Compare FLAC and MP3 offers directly and select the exact file to queue.
 - **View album** opens the track’s containing release candidate with its numbered tracks in order. A track can appear under several albums or compilations. Show those contexts on the individual sources. If the search matched only part of a folder, offer **Inspect folder** to load the rest from that peer.
-- **Files** keeps individual search matches visible with their exact names and remote folders. **Browse peer** opens the original share as a folder tree with breadcrumbs and an optional **Music only** filter. Use **All files** to see artwork, cue sheets, and the rest of the share. When opened from a result, start in that result’s folder and let the operator navigate up.
+- **Files** keeps individual search matches visible with their exact names and remote folders. Search rows have Browse and Queue icons. **Browse** opens the peer’s share with breadcrumbs and a **Music only** toggle. When opened from a result, start in that result’s folder when it is available and let the operator navigate up.
 
 ### Comparing sources
 
-Expand a result to compare peer, format, size, slot availability, queue length, and speed. **Recommended** puts peers reporting a free slot first, then compares queue lengths for waiting peers and uses speed to break ties. **Fastest** and **Shortest queue** give the operator control when those matter more. Show unknown values explicitly and keep them out of the top ranks for the corresponding sort.
+Compare peer, format, size, slot availability, queue length, and speed across result rows. **Recommended** puts peers reporting a free slot first, then compares queue lengths for waiting peers and uses speed to break ties. **Fastest** and **Shortest queue** give the operator control when those matter more. Show unknown values explicitly and keep them out of the top ranks for the corresponding sort.
 
 Label a peer’s reported upload speed **Reported speed**. When recent transfers on this installation provide a usable sample, prefer it in the sort and label it **Observed speed**. Keep peer ping out of the primary results. The documented search reply already supplies slot availability, queue length, and upload speed. Refresh the ranking in batches alongside the existing live-result behavior. [Soulseek search response fields](https://nicotine-plus.org/doc/SLSKPROTOCOL.html#filesearchresponse)
 
@@ -122,8 +123,8 @@ The mockups show layout and visual direction. Use the interaction rules here for
 | Scenario | What success looks like |
 | --- | --- |
 | Find a folder and queue it | From Search, find the fictional “Night Atlas” folder, compare peer availability, inspect the matching files, and queue to Music. The confirmation identifies the new transfer. |
-| Find related tracks | Expand “Meridian”, compare sources and a separately labeled live version, then open its album to find adjacent tracks that the original query missed. |
-| Compare sources or explore a peer | Start with one grouped track row, expand its sources, and compare a slower free slot against a faster queued peer. Open the chosen peer’s folder, switch between Music only and All files, and return with the search selection intact. |
+| Find related tracks | Compare the “Meridian” results and a separately labeled live version, then browse the album folder to find adjacent tracks that the original query missed. |
+| Compare sources or explore a peer | Compare a slower source with a free slot against a faster queued peer. Open the chosen peer’s folder, switch between Music only and All files, and return with the search selection intact. |
 | Compare album editions | Compare Standard and Deluxe sources for “Night Atlas”. Distinguish search matches from inspected folder contents and queue a single source. |
 | Find a release already owned or queued | Show the existing job for an exact queued source. Show owned tracks for a reliable library match while keeping a different edition selectable. |
 | Recover an incomplete album | Retry one failed track while preserving seven completed files, then confirm the intended edition before importing. |

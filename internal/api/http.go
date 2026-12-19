@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ type Server struct {
 	auth    auth
 	checks  diagnostics
 	lidarr  lidarrState
+	bridge  *lidarrBridge
 	streams chan struct{}
 }
 
@@ -33,6 +36,11 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	if err := s.loadLidarr(); err != nil {
 		return nil, err
 	}
+	bridge, err := newLidarrBridge(a, &s.lidarr)
+	if err != nil {
+		return nil, err
+	}
+	s.bridge = bridge
 	s.checks.runs = make(map[string]*checkRun)
 	s.checks.snapshot = s.checkSnapshot(false)
 	m := http.NewServeMux()
@@ -60,6 +68,7 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	op("PUT /api/v1/settings/traffic", s.setTraffic)
 	op("PUT /api/v1/settings/download-folder", s.setDownloadFolder)
 	op("PUT /api/v1/settings/share-folders", s.setShareFolders)
+	op("GET /api/v1/filesystem", s.listFilesystem)
 	op("GET /api/v1/statistics", s.status)
 	op("POST /api/v1/searches", s.newSearch)
 	op("GET /api/v1/searches", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, 200, s.app.Searches()) })
@@ -71,6 +80,7 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 		v, e := s.app.Browse(r.PathValue("id"))
 		respond(w, r, 200, v, e)
 	})
+	op("POST /api/v1/browse/{id}/folder", s.expandBrowse)
 	op("POST /api/v1/transfers", s.queue)
 	op("GET /api/v1/transfers", s.transfers)
 	op("GET /api/v1/transfers/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -95,13 +105,15 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	op("PUT /api/v1/integrations/lidarr", s.changeLidarr)
 	op("DELETE /api/v1/integrations/lidarr", s.removeLidarr)
 	op("POST /api/v1/integrations/lidarr/test", s.changeLidarr)
+	op("PUT /api/v1/integrations/lidarr/bridge", s.bridge.change)
 	op("GET /api/v1/transfers/{id}/lidarr", s.lidarrImport)
 	op("POST /api/v1/transfers/{id}/lidarr", s.lidarrImport)
+	op("GET /api/v1/transfers/{id}/files/{file}/content", s.transferFile)
 	diag("GET /api/v1/diagnostics", s.snapshot)
 	diag("POST /api/v1/diagnostics/checks", s.startChecks)
 	diag("GET /api/v1/diagnostics/checks/{id}", s.getChecks)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, r, app.ErrMissing) })
-	registerLidarrBridge(m, a)
+	s.bridge.register(m)
 	if s.app.Config.MCP.Enabled {
 		m.Handle("/mcp", s.mcpHandler())
 	}
@@ -167,6 +179,29 @@ func respond(w http.ResponseWriter, r *http.Request, code int, v any, err error)
 	}
 	jsonOut(w, code, v)
 }
+
+func (s *Server) transferFile(w http.ResponseWriter, r *http.Request) {
+	path, name, err := s.app.CompletedFilePath(r.PathValue("id"), r.PathValue("file"))
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		fail(w, r, fmt.Errorf("%w: the completed file cannot be opened", app.ErrInvalid))
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		fail(w, r, fmt.Errorf("%w: the completed file cannot be opened", app.ErrInvalid))
+		return
+	}
+	w.Header().Set("Content-Type", app.AudioContentType(name))
+	w.Header().Set("Content-Disposition", `inline; filename="`+strings.ReplaceAll(filepath.Base(name), `"`, "")+`"`)
+	w.Header().Del("Cache-Control")
+	http.ServeContent(w, r, name, info.ModTime(), file)
+}
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
@@ -228,6 +263,16 @@ func (s *Server) newBrowse(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/api/v1/browse/"+v.ID)
 	}
 	respond(w, r, 202, v, e)
+}
+func (s *Server) expandBrowse(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Folder string `json:"folder"`
+	}
+	if !read(w, r, &in) {
+		return
+	}
+	v, e := s.app.ExpandBrowse(r.PathValue("id"), in.Folder)
+	respond(w, r, 200, v, e)
 }
 func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 	var in app.QueueRequest

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,10 @@ type Share struct {
 
 const ShareRootsEnv = "SOULSEEKARR_SHARE_ROOTS"
 const DownloadDirEnv = "SOULSEEKARR_DOWNLOAD_DIR"
+const AdminUsernameEnv = "SOULSEEKARR_ADMIN_USERNAME"
+const AdminPasswordEnv = "SOULSEEKARR_ADMIN_PASSWORD"
+const PeerPortEnv = "SOULSEEKARR_PEER_PORT"
+const MinAdminPasswordLength = 12
 
 type LidarrBridge struct {
 	Enabled       bool
@@ -29,43 +35,45 @@ type LidarrBridge struct {
 	SearchTimeout time.Duration `yaml:"search_timeout"`
 	SetupArtist   string        `yaml:"setup_artist"`
 	SetupAlbum    string        `yaml:"setup_album"`
-	IndexerKey    string        `yaml:"-"`
-	DownloadKey   string        `yaml:"-"`
+	IndexerKey    string        `yaml:"indexer_api_key" json:"-"`
+	DownloadKey   string        `yaml:"download_client_api_key" json:"-"`
 }
 
 func (b *LidarrBridge) load() error {
+	b.IndexerKey, b.DownloadKey = strings.TrimSpace(b.IndexerKey), strings.TrimSpace(b.DownloadKey)
 	if !b.Enabled {
 		return nil
 	}
-	u, err := url.ParseRequestURI(b.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(b.BaseURL, "#") {
-		return errors.New("lidarr_bridge.base_url must be an HTTP or HTTPS base URL reachable from Lidarr")
+	return b.Validate()
+}
+
+func (b *LidarrBridge) Validate() error {
+	b.BaseURL = strings.TrimSpace(b.BaseURL)
+	if b.BaseURL != "" {
+		u, err := url.ParseRequestURI(b.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(b.BaseURL, "#") {
+			return errors.New("Enter an HTTP or HTTPS Soulseekarr URL that Lidarr can reach.")
+		}
+		b.BaseURL = strings.TrimRight(b.BaseURL, "/")
 	}
-	b.BaseURL = strings.TrimRight(b.BaseURL, "/")
-	if b.SearchTimeout < time.Second || b.SearchTimeout > 15*time.Second || b.SearchTimeout%time.Second != 0 {
+	if b.Enabled && (b.SearchTimeout < time.Second || b.SearchTimeout > 15*time.Second || b.SearchTimeout%time.Second != 0) {
 		return errors.New("lidarr_bridge.search_timeout must be between 1 and 15 whole seconds")
 	}
 	b.SetupArtist, b.SetupAlbum = strings.TrimSpace(b.SetupArtist), strings.TrimSpace(b.SetupAlbum)
 	if (b.SetupArtist == "") != (b.SetupAlbum == "") || len(b.SetupArtist)+len(b.SetupAlbum) > 299 || strings.ContainsAny(b.SetupArtist+b.SetupAlbum, "\r\n\x00") {
-		return errors.New("configure both lidarr_bridge.setup_artist and setup_album for a specific release")
+		return errors.New("Enter both the setup artist and album, or leave both empty.")
 	}
-	b.IndexerKey, err = secret("LIDARR_INDEXER_API_KEY")
-	if err != nil {
-		return err
+	if !b.Enabled || (b.IndexerKey == "" && b.DownloadKey == "") {
+		return nil
 	}
-	b.DownloadKey, err = secret("LIDARR_DOWNLOAD_CLIENT_API_KEY")
-	if err != nil {
-		return err
-	}
-	for _, key := range []string{b.IndexerKey, b.DownloadKey} {
-		if len(key) < 16 || len(key) > 256 || url.QueryEscape(key) != key {
-			return errors.New("configure separate URL-safe Lidarr indexer and download-client API keys with at least 16 characters each")
-		}
-	}
-	if b.IndexerKey == b.DownloadKey {
-		return errors.New("the Lidarr indexer and download-client API keys must differ")
+	if !ValidLidarrKey(b.IndexerKey) || !ValidLidarrKey(b.DownloadKey) || b.IndexerKey == b.DownloadKey {
+		return errors.New("lidarr_bridge indexer and download-client API keys must be different URL-safe values of 16 to 256 characters, or leave both empty to generate them")
 	}
 	return nil
+}
+
+func ValidLidarrKey(key string) bool {
+	return len(key) >= 16 && len(key) <= 256 && url.QueryEscape(key) == key
 }
 
 type TransferLimits struct {
@@ -94,16 +102,19 @@ func (l TransferLimits) Validate() error {
 }
 
 type Config struct {
-	HTTP struct {
+	SourceFile string `yaml:"-" json:"-"`
+	HTTP       struct {
 		Listen           string
-		WebLoginRequired bool `yaml:"web_login_required"`
-		SecureCookies    bool `yaml:"secure_cookies"`
+		WebLoginRequired bool   `yaml:"web_login_required"`
+		SecureCookies    bool   `yaml:"secure_cookies"`
+		AdminUsername    string `yaml:"admin_username" json:"-"`
+		AdminPassword    string `yaml:"admin_password" json:"-"`
 	}
 	Soulseek struct {
 		Username, Address string
 		ListenPort        int    `yaml:"listen_port"`
 		AllowPrivatePeers bool   `yaml:"allow_private_peers"`
-		Password          string `yaml:"-"`
+		Password          string `yaml:"password" json:"-"`
 	}
 	Search struct {
 		Timeout, Retention time.Duration
@@ -145,7 +156,7 @@ func LoadDemo() (Config, error) {
 
 func load(name string, useFolderEnv bool) (Config, error) {
 	var c Config
-	c.HTTP.Listen = "127.0.0.1:8080"
+	c.HTTP.Listen = "127.0.0.1:8842"
 	c.HTTP.WebLoginRequired = true
 	c.Soulseek.Address = "server.slsknet.org:2242"
 	c.Soulseek.ListenPort = 50300
@@ -158,6 +169,11 @@ func load(name string, useFolderEnv bool) (Config, error) {
 	c.Transfers.ReserveBytes = 256 << 20
 	c.Storage.Database = "data/state.db"
 	if name != "" {
+		var err error
+		c.SourceFile, err = filepath.Abs(name)
+		if err != nil {
+			return c, err
+		}
 		f, err := os.Open(name)
 		if err != nil {
 			return c, err
@@ -173,6 +189,22 @@ func load(name string, useFolderEnv bool) (Config, error) {
 			return c, errors.New("expected exactly one configuration document")
 		}
 	}
+	c.HTTP.AdminUsername = strings.TrimSpace(c.HTTP.AdminUsername)
+	if user := strings.TrimSpace(os.Getenv(AdminUsernameEnv)); user != "" {
+		c.HTTP.AdminUsername = user
+	}
+	if pass := os.Getenv(AdminPasswordEnv); pass != "" {
+		c.HTTP.AdminPassword = pass
+	}
+	if (c.HTTP.AdminUsername == "") != (c.HTTP.AdminPassword == "") {
+		return c, errors.New("set both the admin username and password with " + AdminUsernameEnv + " and " + AdminPasswordEnv + ", or http.admin_username and http.admin_password")
+	}
+	if len(c.HTTP.AdminUsername) > 64 || len(c.HTTP.AdminPassword) > 1024 {
+		slog.Warn("ignoring admin credentials because the username exceeds 64 bytes or the password exceeds 1024 bytes")
+		c.HTTP.AdminUsername, c.HTTP.AdminPassword = "", ""
+	} else if c.HTTP.AdminPassword != "" && len(c.HTTP.AdminPassword) < MinAdminPasswordLength {
+		slog.Warn("http.admin_password is shorter than recommended", "recommended_minimum_bytes", MinAdminPasswordLength)
+	}
 	if useFolderEnv {
 		if value := os.Getenv(ShareRootsEnv); value != "" {
 			if err := json.Unmarshal([]byte(value), &c.Sharing.Roots); err != nil || c.Sharing.Roots == nil {
@@ -187,19 +219,17 @@ func load(name string, useFolderEnv bool) (Config, error) {
 			c.DownloadDirOverride = value
 		}
 	}
-	var err error
-	c.APIKey, err = secret("API_TOKEN")
-	if err != nil {
-		return c, err
+	if port := os.Getenv(PeerPortEnv); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil {
+			return c, fmt.Errorf("%s must be a port number", PeerPortEnv)
+		}
+		c.Soulseek.ListenPort = n
 	}
-	c.Soulseek.Password, err = secret("SLSK_PASSWORD")
-	if err != nil {
-		return c, err
-	}
-	if _, _, err = net.SplitHostPort(c.HTTP.Listen); err != nil {
+	if _, _, err := net.SplitHostPort(c.HTTP.Listen); err != nil {
 		return c, errors.New("invalid HTTP listen address")
 	}
-	if _, _, err = net.SplitHostPort(c.Soulseek.Address); err != nil {
+	if _, _, err := net.SplitHostPort(c.Soulseek.Address); err != nil {
 		return c, errors.New("invalid Soulseek server address")
 	}
 	if len(c.Soulseek.Username) > 64 || c.Soulseek.ListenPort < 0 || c.Soulseek.ListenPort > 65535 {
@@ -248,20 +278,4 @@ func ValidateShares(roots []Share) error {
 		seen[k] = true
 	}
 	return nil
-}
-
-func secret(key string) (string, error) {
-	if name := os.Getenv(key + "_FILE"); name != "" {
-		f, err := os.Open(name)
-		if err != nil {
-			return "", fmt.Errorf("cannot open %s_FILE: %w", key, err)
-		}
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, 4097))
-		if err != nil || len(b) > 4096 {
-			return "", fmt.Errorf("cannot read %s_FILE", key)
-		}
-		return strings.TrimRight(string(b), "\r\n"), nil
-	}
-	return os.Getenv(key), nil
 }

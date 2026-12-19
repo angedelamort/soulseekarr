@@ -23,7 +23,7 @@ The [implementation status](implementation.md) records what is available and wha
 ## Decisions to review together
 
 1. **Start on Search.** Give Search, Transfers, Shares, and Settings top-level navigation. Put diagnostics in Settings and current connection status in the app shell.
-2. **Group likely music matches for comparison.** Start with grouped tracks, expand to compare sources by availability and speed, or explore the peer’s original folder tree. [Search design](ui-ux.md#finding-tracks-and-related-files)
+2. **Compare track sources directly.** Show each peer’s track result in its own row. Expand albums to see the matching files, or browse the peer’s original folder. [Search design](ui-ux.md#finding-tracks-and-related-files)
 3. **Keep the list steady while you work.** Offer a “Show new results” action when a live update would move a focused row, change an active selection, or disturb a scrolled list.
 4. **Test Go engines before committing.** Compare existing Go libraries against the same fake-peer fixtures. Choose an implementation after checking cancellation, resume, resource limits, and licensing.
 5. **Decide when direct messages should ship.** Start with a peer action and an inbox. Include it in the first release if contacting peers is necessary for everyday use. [Messaging design](ui-ux.md#messages)

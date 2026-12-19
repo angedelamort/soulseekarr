@@ -1,9 +1,15 @@
 http:
-  listen: 0.0.0.0:8080
+  listen: 0.0.0.0:8842
   web_login_required: true
+  secure_cookies: false
+  # Used when SOULSEEKARR_ADMIN_USERNAME and SOULSEEKARR_ADMIN_PASSWORD are unset.
+  # Use at least 12 characters for the password.
+  admin_username: ""
+  admin_password: ""
 
 soulseek:
   username: ""
+  password: ""
   listen_port: 50300
 
 transfers:
@@ -14,14 +20,18 @@ transfers:
   completed_dir: /downloads/complete
 
 storage:
-  database: /data/state.db
+  database: /config/state.db
 
 sharing:
+  # Add folders in the app. Point them at paths mounted under /shares.
   roots: []
 
 lidarr_bridge:
+  # The web UI overrides the enabled state and setup album defaults.
   enabled: false
-  base_url: http://soulseekarr:8080
+  # Optional override for download links. Leave blank to use Lidarr's indexer URL.
+  base_url: ""
   search_timeout: 8s
   setup_artist: ""
   setup_album: ""
+  # API keys are created on first start and shown in Settings → Lidarr.

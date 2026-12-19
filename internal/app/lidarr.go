@@ -30,6 +30,17 @@ const (
 
 type LidarrQuery struct {
 	Text, Artist, Album string
+	Year                int
+}
+
+type LidarrAlbum struct {
+	Artist, Title string
+	Year          int
+}
+
+type LidarrTrack struct {
+	Disc, Number int
+	Title        string
 }
 
 type LidarrRelease struct {
@@ -52,7 +63,7 @@ type lidarrSnapshot struct {
 
 // FindLidarrReleases uses search hits to locate peer folders, then snapshots the
 // audio files from the peer's folder listing. A search hit alone can be one track.
-func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery) ([]LidarrRelease, error) {
+func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery, lookupTracks func(context.Context, LidarrAlbum) []LidarrTrack) ([]LidarrRelease, error) {
 	query := q.Text
 	if q.Artist != "" || q.Album != "" {
 		query = strings.TrimSpace(q.Artist + " " + q.Album)
@@ -60,7 +71,7 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery) ([]Lida
 			query = q.Artist
 		}
 	}
-	if len(query) < 2 || len(query) > 300 || strings.ContainsAny(query, "\r\n\x00") || lidarrName(query) == "" {
+	if len(query) < 2 || len(query) > 300 || strings.ContainsAny(query, "\r\n\x00") || LidarrName(query) == "" {
 		return nil, ErrInvalid
 	}
 	timeout := s.Config.LidarrBridge.SearchTimeout
@@ -98,6 +109,21 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery) ([]Lida
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	var wg sync.WaitGroup
+	trackLists := make(map[LidarrAlbum][]LidarrTrack)
+	if lookupTracks != nil && len(folders) > 0 {
+		wg.Go(func() {
+			lookupCtx, cancel := context.WithTimeout(browseCtx, 4*time.Second)
+			defer cancel()
+			for _, folder := range folders {
+				if lookupCtx.Err() != nil {
+					break
+				}
+				if _, lookedUp := trackLists[folder.album]; !lookedUp {
+					trackLists[folder.album] = lookupTracks(lookupCtx, folder.album)
+				}
+			}
+		})
+	}
 	for peer, listing := range peers {
 		wg.Go(func() {
 			listing.files, listing.err = s.Network.Browse(browseCtx, peer)
@@ -111,7 +137,7 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery) ([]Lida
 	for _, folder := range folders {
 		listing := peers[folder.peer]
 		if listing.err == nil {
-			if snapshot, ok := folder.snapshot(listing.files); ok {
+			if snapshot, ok := folder.snapshot(listing.files, trackLists[folder.album]); ok {
 				snapshots = append(snapshots, snapshot)
 			}
 		}
@@ -120,7 +146,8 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery) ([]Lida
 }
 
 type lidarrFolder struct {
-	peer, dir, artist, album string
+	peer, dir string
+	album     LidarrAlbum
 }
 
 type lidarrListing struct {
@@ -152,7 +179,7 @@ func lidarrFolders(q LidarrQuery, hits []Result) ([]lidarrFolder, map[string]*li
 		if peers[hit.Peer] == nil {
 			peers[hit.Peer] = &lidarrListing{}
 		}
-		folders = append(folders, lidarrFolder{peer: hit.Peer, dir: hit.Folder, artist: artist, album: album})
+		folders = append(folders, lidarrFolder{peer: hit.Peer, dir: hit.Folder, album: LidarrAlbum{Artist: artist, Title: album, Year: q.Year}})
 		if len(folders) == 24 {
 			break
 		}
@@ -173,12 +200,12 @@ func lidarrFolderNames(q LidarrQuery, folder string) (string, string, bool) {
 	if withoutYear := lidarrFolderYear.ReplaceAllString(title, ""); withoutYear != title {
 		album = withoutYear
 	} else if left, right, found := strings.Cut(title, " - "); found &&
-		(q.Artist == "" && q.Album == "" || lidarrName(left) == lidarrName(q.Artist) || (q.Artist == "" && lidarrName(right) == lidarrName(q.Album))) {
+		(q.Artist == "" && q.Album == "" || LidarrName(left) == LidarrName(q.Artist) || (q.Artist == "" && LidarrName(right) == LidarrName(q.Album))) {
 		artist, album = left, right
 	}
-	artistName, albumName := lidarrName(artist), lidarrName(album)
+	artistName, albumName := LidarrName(artist), LidarrName(album)
 	if artistName == "" || albumName == "" || len(artist)+len(album) > 210 ||
-		q.Artist != "" && artistName != lidarrName(q.Artist) || q.Album != "" && albumName != lidarrName(q.Album) {
+		q.Artist != "" && artistName != LidarrName(q.Artist) || q.Album != "" && albumName != LidarrName(q.Album) {
 		return "", "", false
 	}
 	if q.Artist == "" && q.Album == "" {
@@ -192,7 +219,7 @@ func lidarrFolderNames(q LidarrQuery, folder string) (string, string, bool) {
 	return artist, album, true
 }
 
-func lidarrName(value string) string {
+func LidarrName(value string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return unicode.ToLower(r)
@@ -201,10 +228,10 @@ func lidarrName(value string) string {
 	}, value)
 }
 
-func (f lidarrFolder) snapshot(listing []engine.File) (lidarrSnapshot, bool) {
-	release := LidarrRelease{Artist: f.artist, Album: f.album}
+func (f lidarrFolder) snapshot(listing []engine.File, expected []LidarrTrack) (lidarrSnapshot, bool) {
+	release := LidarrRelease{Artist: f.album.Artist, Album: f.album.Title}
 	var files []Result
-	paths, tracks := make(map[string]bool), make(map[int]bool)
+	paths := make(map[string]bool)
 	pathBytes := 0
 	for _, file := range listing {
 		if !utf8.ValidString(file.Path) || strings.ContainsRune(file.Path, 0) {
@@ -227,27 +254,13 @@ func (f lidarrFolder) snapshot(listing []engine.File) (lidarrSnapshot, bool) {
 			release.Format != "" && release.Format != result.Format || paths[remote] {
 			return lidarrSnapshot{}, false
 		}
-		if match := lidarrTrackNumber.FindStringSubmatch(result.Name); match != nil {
-			track, _ := strconv.Atoi(match[1])
-			if track == 0 || tracks[track] {
-				return lidarrSnapshot{}, false
-			}
-			tracks[track] = true
-		}
 		paths[remote] = true
 		release.Format = result.Format
 		release.Size += file.Size
 		files = append(files, result)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 || !lidarrCompleteTracks(files, expected) {
 		return lidarrSnapshot{}, false
-	}
-	if len(tracks) == len(files) {
-		for track := 1; track <= len(files); track++ {
-			if !tracks[track] {
-				return lidarrSnapshot{}, false
-			}
-		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 	hash := sha256.New()
@@ -256,6 +269,57 @@ func (f lidarrFolder) snapshot(listing []engine.File) (lidarrSnapshot, bool) {
 	}
 	release.GUID = hex.EncodeToString(hash.Sum(nil)[:16])
 	return lidarrSnapshot{LidarrRelease: release, Files: files}, true
+}
+
+func lidarrCompleteTracks(files []Result, expected []LidarrTrack) bool {
+	if len(expected) == 0 {
+		seen := make(map[int]bool)
+		for _, file := range files {
+			if match := lidarrTrackNumber.FindStringSubmatch(file.Name); match != nil {
+				number, _ := strconv.Atoi(match[1])
+				// Even the unnumbered files cannot fill a gap beyond the folder's file count.
+				if number == 0 || number > len(files) || seen[number] {
+					return false
+				}
+				seen[number] = true
+			}
+		}
+		return true
+	}
+	if len(files) != len(expected) {
+		return false
+	}
+	byNumber := make(map[int]string, len(expected))
+	for _, track := range expected {
+		if track.Disc > 1 {
+			return false
+		}
+		byNumber[track.Number] = LidarrName(track.Title)
+	}
+	var unnumbered []string
+	for _, file := range files {
+		stem := strings.TrimSuffix(file.Name, path.Ext(file.Name))
+		if match := lidarrTrackNumber.FindStringSubmatch(stem); match != nil {
+			number, _ := strconv.Atoi(match[1])
+			if title, ok := byNumber[number]; ok && title == LidarrName(stem[len(match[0]):]) {
+				delete(byNumber, number)
+				continue
+			}
+		}
+		// A title can itself start with a number, as in "99 Problems".
+		unnumbered = append(unnumbered, LidarrName(stem))
+	}
+	remaining := make(map[string]int)
+	for _, title := range byNumber {
+		remaining[title]++
+	}
+	for _, title := range unnumbered {
+		if remaining[title] == 0 {
+			return false
+		}
+		remaining[title]--
+	}
+	return true
 }
 
 func (s *Service) saveLidarrSnapshots(ctx context.Context, snapshots []lidarrSnapshot) ([]LidarrRelease, error) {

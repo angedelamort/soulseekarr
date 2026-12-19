@@ -41,6 +41,7 @@ type lidarrView struct {
 type lidarrState struct {
 	mu       sync.RWMutex
 	config   lidarrConfig
+	revision uint64
 	file     string
 	client   *http.Client
 	importMu sync.Mutex
@@ -74,10 +75,15 @@ func (s *Server) loadLidarr() error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	l.config = lidarrConfig{URL: os.Getenv("LIDARR_URL"), Key: os.Getenv("LIDARR_API_KEY"), Download: os.Getenv("LIDARR_DOWNLOAD_PATH")}
+	l.config = lidarrConfig{}
 	return nil
 }
 func (l *lidarrState) current() lidarrConfig { l.mu.RLock(); defer l.mu.RUnlock(); return l.config }
+func (l *lidarrState) catalogConnection() (lidarrConfig, uint64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.config, l.revision
+}
 func (l *lidarrState) save(c lidarrConfig) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,6 +109,9 @@ func (l *lidarrState) save(c lidarrConfig) error {
 	}
 	if err = os.Rename(f.Name(), l.file); err != nil {
 		return err
+	}
+	if l.config.URL != c.URL || l.config.Key != c.Key {
+		l.revision++
 	}
 	l.config = c
 	return nil
@@ -189,7 +198,10 @@ func (l *lidarrState) check(ctx context.Context, c lidarrConfig) (lidarrView, er
 	return v, nil
 }
 func (s *Server) getLidarr(w http.ResponseWriter, r *http.Request) {
-	jsonOut(w, 200, s.lidarr.current().view())
+	jsonOut(w, 200, struct {
+		lidarrView
+		Bridge lidarrBridgeView `json:"bridge"`
+	}{s.lidarr.current().view(), bridgeSetup(s.bridge.current())})
 }
 func (s *Server) removeLidarr(w http.ResponseWriter, r *http.Request) {
 	if err := s.lidarr.save(lidarrConfig{}); err != nil {

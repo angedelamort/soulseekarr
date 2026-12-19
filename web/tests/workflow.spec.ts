@@ -2,27 +2,178 @@ import { expect, test } from '@playwright/test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 
-test('finds a track, browses the peer, and completes a download', async ({ page }) => {
+test.afterEach(async ({ page }) => {
+  const session = await page.request.get('/api/v1/session')
+  if (!session.ok()) return
+  const { csrf_token } = await session.json() as { csrf_token?: string }
+  const response = await page.request.get('/api/v1/searches')
+  if (!response.ok()) return
+  const searches = await response.json() as { id: string; status: string }[]
+  const headers = csrf_token ? { 'X-CSRF-Token': csrf_token } : undefined
+  await Promise.all(searches.filter(search => search.status === 'running').map(search => page.request.delete('/api/v1/searches/' + search.id, { headers })))
+})
+
+test('shows individual track sources, browses the peer, and completes a download', async ({ page }) => {
   const failures: string[] = []
   page.on('pageerror', error => failures.push(error.message))
+  await page.route('**/api/v1/searches/*', route => route.abort())
+  let allowBrowse!: () => void
+  const browseReady = new Promise<void>(resolve => { allowBrowse = resolve })
+  await page.route('**/api/v1/browse/*', async route => { await browseReady; await route.continue() })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Search', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Search', exact: true })).toHaveAttribute('aria-current', 'page')
   await page.getByRole('textbox', { name: 'Search Soulseek' }).fill('Meridian')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Expand Meridian' }).first()).toBeVisible()
-  await page.getByRole('button', { name: 'Expand Meridian' }).first().click()
-  await page.getByRole('button', { name: 'Browse needlecraft' }).first().click()
-  await expect(page.getByRole('dialog', { name: 'Browse peer' })).toBeVisible()
-  const dialog = page.getByRole('dialog', { name: 'Browse peer' })
-  await expect(dialog.getByText('02. Meridian.flac')).toBeVisible()
-  await dialog.getByRole('checkbox', { name: 'Select 02. Meridian.flac' }).check()
-  await page.getByRole('button', { name: 'Queue 1 file' }).click()
+  await expect(page.getByRole('checkbox', { name: 'Select Meridian', exact: true })).toHaveCount(3)
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Browse needlecraft', exact: true }).click()
+  const browse = page.getByRole('region', { name: 'Shares from needlecraft' })
+  await expect(browse.getByRole('status')).toHaveText('Waiting for the peer’s share list…')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
+  await nav.getByRole('link', { name: 'Search' }).click()
+  await expect(page.getByRole('textbox', { name: 'Search Soulseek' })).toHaveValue('Meridian')
+  await expect(page.getByRole('checkbox', { name: 'Select Meridian', exact: true })).toHaveCount(3)
+  await nav.getByRole('link', { name: 'Browse' }).click()
+  allowBrowse()
+  await browse.getByRole('button', { name: 'Favorite needlecraft' }).click()
+  await expect(browse.getByRole('button', { name: 'Unfavorite needlecraft' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(browse.getByRole('navigation', { name: 'Remote folder' }).getByRole('button', { name: 'Night Atlas' })).toHaveAttribute('aria-current', 'location')
+  await browse.getByRole('button', { name: 'Queue 02. Meridian.flac', exact: true }).click()
   await page.getByRole('link', { name: 'View transfer' }).click()
   const detail = page.getByRole('region', { name: 'Transfer details' })
   await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
-  await expect(page.getByRole('heading', { name: 'Transfers', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth))
+  await nav.getByRole('link', { name: 'Browse' }).click()
+  await page.reload()
+  await expect(page.getByRole('complementary', { name: 'Peers' }).getByRole('button', { name: 'needlecraft', exact: true })).toBeVisible()
   expect(failures).toEqual([])
+})
+
+test('shows a browse failure and refreshes the peer without a modal', async ({ page }) => {
+  let first = true
+  await page.route('**/api/v1/browse/*', async route => {
+    if (!first) return route.continue()
+    first = false
+    const response = await route.fetch()
+    await route.fulfill({ response, json: {
+      ...await response.json(), status: 'failed', files: [], error: 'The peer disconnected before sending its share list.',
+    } })
+  })
+  await page.goto('/#browse')
+  await page.getByRole('textbox', { name: 'Find a peer' }).fill('archivist')
+  await page.getByRole('button', { name: 'Find peer', exact: true }).click()
+  const browse = page.getByRole('region', { name: 'Shares from archivist' })
+  await expect(browse.getByRole('alert')).toHaveText('The peer disconnected before sending its share list.')
+  await browse.getByRole('button', { name: 'Refresh share list' }).click()
+  await browse.getByRole('button', { name: 'Music', exact: true }).click()
+  await browse.getByRole('button', { name: 'Juniper Static', exact: true }).click()
+  await browse.getByRole('button', { name: 'Night Atlas', exact: true }).click()
+  await browse.getByRole('checkbox', { name: 'Select 02. Meridian.mp3' }).check()
+  await expect(browse.getByRole('button', { name: 'Queue 1 file', exact: true })).toBeEnabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth))
+})
+
+test('queues one specific search result with its row icon', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Search Soulseek' }).fill('Tidal Lock')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const row = page.locator('.result-row').filter({ has: page.getByRole('button', { name: 'Browse needlecraft', exact: true }) })
+  const queued = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/transfers'))
+  await row.getByRole('button', { name: 'Queue Tidal Lock', exact: true }).click()
+  const response = await queued
+  expect(response.ok()).toBeTruthy()
+  expect(response.request().postDataJSON()).toEqual({
+    search_id: expect.any(String), result_ids: [expect.any(String)], destination_profile: 'music',
+  })
+  const job = await response.json()
+  expect(job.files.map((file: { name: string }) => file.name)).toEqual(['03. Tidal Lock.flac'])
+  await expect(page.getByRole('link', { name: 'View transfer' })).toHaveAttribute('href', '#transfers/' + job.id)
+  await page.getByRole('link', { name: 'View transfer' }).click()
+  const detail = page.getByRole('region', { name: 'Transfer details' })
+  await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
+})
+
+test('groups album tracks under each source and queues one copy', async ({ page }) => {
+  const folder = 'Music/Fredz/Personne ne touche le ciel'
+  const items = [
+    { name: '10 - Outro.flac', peer: 'fast' },
+    { name: '2 - Second.flac', peer: 'fast' },
+    { name: '1 - Intro.flac', peer: 'slow' },
+  ].map(({ name, peer }) => ({
+    id: name, name, peer, folder, path: folder + '/' + name, size: 262144, format: 'flac',
+    free_slot: true, speed: peer === 'fast' ? 2400000 : 1200000, queue: 0,
+    duration: null, bitrate: null, sample_rate: null, bit_depth: null,
+  }))
+  const search = { id: 'album-test', query: 'Fredz', count: items.length, status: 'finished' }
+  await page.route('**/api/v1/searches', route => route.request().method() === 'POST'
+    ? route.fulfill({ json: search }) : route.continue())
+  await page.route(/\/api\/v1\/searches\/album-test\/results\?/, route => route.fulfill({
+    json: { items, total: items.length, revision: items.length, search },
+  }))
+
+  await page.route('**/api/v1/transfers', route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    return route.fulfill({ json: { id: 'album-job', title: 'Personne ne touche le ciel', peer: 'fast', destination_profile: 'music', status: 'queued', directory: 'music', files: [] } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Albums', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Search Soulseek' }).fill(search.query)
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const expand = page.getByRole('button', { name: 'Expand Personne ne touche le ciel' })
+  const album = page.locator('.result-row').filter({ has: expand })
+  await expect(album).toContainText('2 sources')
+  await expect(page.getByRole('button', { name: 'Queue Personne ne touche le ciel from fast', exact: true })).toBeEnabled()
+  await expand.click()
+  const albumTitle = album.locator('.name-cell strong')
+  const sourceTitles = page.locator('.result-row.source:not(.track) .name-cell strong')
+  const fileTitles = page.locator('.result-row.track .name-cell strong')
+  await expect(sourceTitles).toHaveText(['fast', 'slow'])
+  await expect(fileTitles).toHaveText(['2 - Second.flac', '10 - Outro.flac', '1 - Intro.flac'])
+  const albumLeft = await albumTitle.evaluate(title => title.getBoundingClientRect().left)
+  const sourceLeft = await sourceTitles.first().evaluate(title => title.getBoundingClientRect().left)
+  const fileLeft = await fileTitles.first().evaluate(title => title.getBoundingClientRect().left)
+  const formatLeft = await page.locator('.result-row.track .format').first().evaluate(badge => badge.getBoundingClientRect().left)
+  expect(sourceLeft - albumLeft).toBeGreaterThanOrEqual(10)
+  expect(fileLeft).toBeGreaterThan(sourceLeft)
+  expect(formatLeft).toBeGreaterThan(fileLeft)
+  await expect(page.getByRole('checkbox', { name: 'Select Personne ne touche le ciel', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Browse fast', exact: true }).first()).toHaveText('')
+  await page.getByRole('checkbox', { name: 'Select fast', exact: true }).check()
+  await expect(page.getByRole('checkbox', { name: 'Select 2 - Second.flac' })).toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Select 1 - Intro.flac' })).not.toBeChecked()
+  await expect(page.getByRole('button', { name: 'Queue 2 files' })).toBeVisible()
+  const slow = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/transfers'))
+  await page.getByRole('button', { name: 'Queue tracks from slow', exact: true }).click()
+  expect((await slow).request().postDataJSON().result_ids).toEqual(['1 - Intro.flac'])
+  await expect(page.getByRole('button', { name: 'Queue Personne ne touche le ciel from fast', exact: true })).toBeEnabled()
+  const fast = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/transfers'))
+  await page.getByRole('button', { name: 'Queue Personne ne touche le ciel from fast', exact: true }).click()
+  expect((await fast).request().postDataJSON().result_ids).toEqual(['2 - Second.flac', '10 - Outro.flac'])
+})
+
+test('updates search results and completion when live events are unavailable', async ({ page }) => {
+  await page.route('**/api/v1/events', route => route.abort())
+  await page.route('**/api/v1/searches', route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const search = route.request().postDataJSON()
+    return route.continue({ postData: { ...search, timeout_seconds: search.query === 'Meridian' ? 5 : 1 } })
+  })
+  await page.goto('/')
+  const query = page.getByRole('textbox', { name: 'Search Soulseek' })
+  const submit = page.getByRole('button', { name: 'Search', exact: true })
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+
+  await query.fill('Meridian')
+  await submit.click()
+  await expect(page.getByRole('checkbox', { name: 'Select Meridian', exact: true }).first()).toBeVisible()
+  await expect(stop).toBeVisible()
+  await expect(page.getByText('Search complete', { exact: true })).toBeVisible({ timeout: 8000 })
+
+  await query.fill('No match in demo')
+  await submit.click()
+  await expect(page.getByRole('heading', { name: 'No results found' })).toBeVisible()
+  await expect(stop).toBeHidden()
 })
 
 test('runs diagnostics and creates a scoped key', async ({ page }) => {
@@ -142,15 +293,24 @@ test('tests and saves Lidarr without exposing the saved key', async ({ page }) =
     const address = lidarr.address()
     if (typeof address !== 'object' || address == null) throw new Error('could not bind Lidarr fixture')
     await page.goto('/#settings/lidarr')
+    const settings = page.getByRole('region', { name: 'Lidarr', exact: true })
+    const connection = settings.getByRole('region', { name: 'Connect to Lidarr (optional)' })
+    const testConnection = connection.getByRole('button', { name: 'Test connection' })
+    const save = settings.getByRole('button', { name: 'Save settings' })
+    await expect(connection.getByLabel('Lidarr URL')).toBeVisible()
+    await expect(settings.getByRole('region').first()).toHaveAccessibleName('Connect to Lidarr (optional)')
+    await expect(settings.getByRole('button').last()).toHaveAccessibleName('Save settings')
     await page.getByLabel('Lidarr URL').fill('http://127.0.0.1:' + address.port)
     await page.getByLabel('Lidarr API key').fill('browser-fixture-lidarr-key')
     await page.getByLabel('Download path in Lidarr').fill('/media/complete')
-    await page.getByRole('button', { name: 'Test connection' }).click()
+    await testConnection.click()
     await expect(page.getByText('Connected · Lidarr 3.0-fixture')).toBeVisible()
+    expect((await (await page.request.get('/api/v1/integrations/lidarr')).json()).key_saved).toBe(false)
     await page.getByLabel('Library root').selectOption('/library')
-    await page.getByRole('button', { name: 'Save connection' }).click()
-    await expect(page.getByRole('status').getByText('Lidarr connection saved')).toBeVisible()
+    await save.click()
+    await expect(page.getByRole('status').getByText('Lidarr settings saved')).toBeVisible()
     await page.reload()
+    await expect(connection.getByLabel('Lidarr URL')).toBeVisible()
     await expect(page.getByText('Connection saved', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Lidarr API key')).toHaveValue('')
     await expect(page.getByLabel('Download path in Lidarr')).toHaveValue('/media/complete')
@@ -159,4 +319,38 @@ test('tests and saves Lidarr without exposing the saved key', async ({ page }) =
   } finally {
     lidarr.close()
   }
+})
+
+test('enables and disables the Lidarr bridge from Settings', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await page.goto('/#settings/lidarr')
+  const enable = page.getByRole('checkbox', { name: 'Enable Lidarr bridge' })
+  const save = page.getByRole('button', { name: 'Save settings' })
+  await expect(enable).not.toBeChecked()
+  await expect(save).toBeDisabled()
+  await enable.check()
+  expect((await (await page.request.get('/api/v1/integrations/lidarr')).json()).bridge.enabled).toBe(false)
+  await expect(page.getByText('http://<host-here>:8842', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy SABnzbd API key' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy Newznab API key' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy Newznab API path' })).toBeVisible()
+  await expect(page.getByText('Download link URL override', { exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('Lidarr URL')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth))
+  await page.getByRole('button', { name: 'Copy Newznab API path' }).click()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('/integrations/lidarr/newznab/api')
+  await page.getByLabel('Test artist').fill('Juniper Static')
+  await page.getByLabel('Test album').fill('Night Atlas')
+  await save.click()
+  await expect(page.getByRole('status').getByText('Lidarr settings saved')).toBeVisible()
+
+  await page.reload()
+  await expect(enable).toBeChecked()
+  await expect(page.getByLabel('Test album')).toHaveValue('Night Atlas')
+  await enable.uncheck()
+  await save.click()
+  await expect(page.getByRole('status').getByText('Lidarr settings saved')).toBeVisible()
+  await page.reload()
+  await expect(enable).not.toBeChecked()
+  await expect(page.getByRole('button', { name: 'Copy Newznab API path' })).toBeHidden()
 })

@@ -24,12 +24,14 @@ ARG VERSION=dev
 LABEL org.opencontainers.image.title="Soulseekarr" \
       org.opencontainers.image.version="${VERSION}"
 RUN apk add --no-cache ca-certificates tzdata \
-    && mkdir -p /data /downloads /shares /config \
-    && chown 1000:1000 /data /downloads
+    && mkdir -p /config /downloads /shares \
+    && chown 1000:1000 /config /downloads /shares
 COPY --from=builder /out/soulseekd /usr/local/bin/soulseekd
+COPY deploy/synology/config.example.yaml /usr/local/share/soulseekarr/config.yaml
+COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 USER 1000:1000
-EXPOSE 8080/tcp 50300/tcp
+EXPOSE 8842/tcp 50300/tcp
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
-ENTRYPOINT ["/usr/local/bin/soulseekd"]
+    CMD wget -q -O /dev/null http://127.0.0.1:8842/healthz || exit 1
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["--config", "/config/config.yaml"]

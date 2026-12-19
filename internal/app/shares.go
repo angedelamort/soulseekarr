@@ -165,7 +165,7 @@ func (s *Service) isPrivate(name string) bool {
 	return isPrivateSharePath(name, s.protectedSharePaths())
 }
 func (s *Service) protectedSharePaths() []string {
-	paths := []string{s.Config.Transfers.IncompleteDir, filepath.Dir(s.Config.Storage.Database), os.Getenv("API_TOKEN_FILE"), os.Getenv("SLSK_PASSWORD_FILE")}
+	paths := []string{s.Config.Transfers.IncompleteDir, filepath.Dir(s.Config.Storage.Database), s.Config.SourceFile}
 	protected := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if p == "" {

@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"sort"
@@ -18,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"soulseekarr/internal/engine"
+	"soulseekarr/internal/protocol"
 )
 
 type Filters struct {
@@ -372,21 +375,18 @@ func (s *Service) NewBrowse(peer string) (Browse, error) {
 	}
 	b := &Browse{ID: ID(), Peer: peer, Status: "running", Created: time.Now().UTC(), Files: []Result{}}
 	s.searchMu.Lock()
-	if len(s.browses) >= 24 {
-		s.searchMu.Unlock()
-		return Browse{}, ErrLimit
-	}
 	active := 0
 	for _, old := range s.browses {
 		if old.Status == "running" {
 			active++
 			if peer == old.Peer {
+				info := *old
 				s.searchMu.Unlock()
-				return Browse{}, ErrConflict
+				return info, nil
 			}
 		}
 	}
-	if active >= 4 {
+	if active >= 4 || len(s.browses) >= 24 {
 		s.searchMu.Unlock()
 		return Browse{}, ErrLimit
 	}
@@ -398,21 +398,28 @@ func (s *Service) NewBrowse(peer string) (Browse, error) {
 		defer cancel()
 		files, err := s.Network.Browse(ctx, peer)
 		s.searchMu.Lock()
-		if err != nil {
-			b.Status, b.Error = "failed", "The peer did not return a share list."
+		if err != nil && !errors.Is(err, engine.ErrBrowsePartial) {
+			b.Status, b.Error = "failed", browseError(err)
 		} else {
 			b.Status = "completed"
+			if err != nil {
+				b.Status = "partial"
+			}
 			size := 0
+			seen := make(map[string]bool)
 			for _, f := range files {
-				if !utf8.ValidString(f.Path) || strings.ContainsRune(f.Path, 0) {
+				if seen[f.Path] || !utf8.ValidString(f.Path) || strings.ContainsRune(f.Path, 0) {
 					continue
 				}
 				size += len(f.Path) + 384
-				if size > 1<<20 {
+				// Cap retained browse metadata well above MaxFiles so large peers
+				// truncate on the protocol file limit instead of this budget.
+				if size > 25<<20 {
 					b.Status = "partial"
 					break
 				}
 				b.Files = append(b.Files, newResult(peer, f))
+				seen[f.Path] = true
 			}
 		}
 		s.searchMu.Unlock()
@@ -420,11 +427,115 @@ func (s *Service) NewBrowse(peer string) (Browse, error) {
 	})
 	return info, nil
 }
+
+func browseError(err error) string {
+	switch {
+	case errors.Is(err, engine.ErrOffline):
+		return "Soulseek is offline. Reconnect and try again."
+	case errors.Is(err, engine.ErrBusy):
+		return "Peer connections are busy. Try again shortly."
+	case errors.Is(err, engine.ErrBrowseUnreachable):
+		return "Could not connect to this peer. Try again when the peer is reachable."
+	case errors.Is(err, engine.ErrBrowseDisconnected):
+		return "The peer disconnected before sending its share list."
+	case errors.Is(err, engine.ErrBrowseUnreadable):
+		return "The peer sent a share list that could not be read or exceeded the size limit."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The peer did not send its share list in time."
+	default:
+		return "Could not load this peer’s share list."
+	}
+}
+
 func (s *Service) Browse(id string) (Browse, error) {
 	s.searchMu.Lock()
-	defer s.searchMu.Unlock()
-	if b := s.browses[id]; b != nil {
-		return *b, nil
+	b := s.browses[id]
+	if b == nil {
+		s.searchMu.Unlock()
+		return Browse{}, ErrMissing
 	}
-	return Browse{}, ErrMissing
+	out := *b
+	s.searchMu.Unlock()
+	if len(out.Files) > 0 {
+		queued := s.queuedSources()
+		out.Files = slices.Clone(out.Files)
+		for i := range out.Files {
+			out.Files[i].QueuedJob = queued[out.Files[i].ID]
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) ExpandBrowse(id, folder string) (Browse, error) {
+	folder = strings.TrimSpace(strings.ReplaceAll(folder, "\\", "/"))
+	if id == "" || folder == "" || len(folder) > 512 || strings.Contains(folder, "..") ||
+		strings.ContainsAny(folder, "\x00\r\n") || !utf8.ValidString(folder) {
+		return Browse{}, ErrInvalid
+	}
+	s.searchMu.Lock()
+	b := s.browses[id]
+	if b == nil {
+		s.searchMu.Unlock()
+		return Browse{}, ErrMissing
+	}
+	if b.Status == "running" {
+		s.searchMu.Unlock()
+		return Browse{}, ErrLimit
+	}
+	if b.Status != "completed" && b.Status != "partial" {
+		s.searchMu.Unlock()
+		return Browse{}, ErrInvalid
+	}
+	peer := b.Peer
+	s.searchMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	files, err := s.Network.BrowseFolder(ctx, peer, folder)
+	switch {
+	case err == nil, errors.Is(err, engine.ErrBrowsePartial):
+	case errors.Is(err, engine.ErrOffline), errors.Is(err, engine.ErrBusy):
+		return Browse{}, err
+	default:
+		return Browse{}, fmt.Errorf("%w: %s", ErrInvalid, browseError(err))
+	}
+
+	s.searchMu.Lock()
+	b = s.browses[id]
+	if b == nil || b.Peer != peer {
+		s.searchMu.Unlock()
+		return Browse{}, ErrMissing
+	}
+	seen := make(map[string]bool, len(b.Files))
+	size := 0
+	for _, f := range b.Files {
+		seen[f.File.Path] = true
+		size += len(f.File.Path) + 384
+	}
+	for _, f := range files {
+		if seen[f.Path] || !utf8.ValidString(f.Path) || strings.ContainsRune(f.Path, 0) {
+			continue
+		}
+		size += len(f.Path) + 384
+		if size > 25<<20 || len(b.Files) >= protocol.MaxFiles {
+			b.Status = "partial"
+			break
+		}
+		b.Files = append(b.Files, newResult(peer, f))
+		seen[f.Path] = true
+	}
+	if errors.Is(err, engine.ErrBrowsePartial) {
+		b.Status = "partial"
+	}
+	out := *b
+	s.searchMu.Unlock()
+	s.Events.Publish("browse.finished", b.ID, nil)
+	if len(out.Files) > 0 {
+		queued := s.queuedSources()
+		out.Files = slices.Clone(out.Files)
+		for i := range out.Files {
+			out.Files[i].QueuedJob = queued[out.Files[i].ID]
+		}
+	}
+	return out, nil
 }

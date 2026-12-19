@@ -58,3 +58,8 @@ func (s *Server) setShareFolders(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, s.app.StorageSettings())
 }
+
+func (s *Server) listFilesystem(w http.ResponseWriter, r *http.Request) {
+	listing, err := s.app.ListDirectories(r.URL.Query().Get("path"))
+	respond(w, r, 200, listing, err)
+}

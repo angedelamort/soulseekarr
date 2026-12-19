@@ -6,7 +6,9 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 	"soulseekarr/internal/app"
+	"soulseekarr/internal/config"
 )
 
 const cookieName = "soulseekarr_session"
@@ -43,12 +46,33 @@ type apiKey struct {
 }
 
 func (s *Server) loadAuth() error {
-	s.auth = auth{sessions: make(map[[32]byte]session), config: access{Required: s.app.Config.HTTP.WebLoginRequired}}
-	err := s.app.GetSetting("access", &s.auth.config)
-	if errors.Is(err, sql.ErrNoRows) {
+	cfg := &s.app.Config
+	s.auth = auth{sessions: make(map[[32]byte]session), config: access{Required: cfg.HTTP.WebLoginRequired}}
+	if err := s.app.GetSetting("access", &s.auth.config); !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if cfg.HTTP.AdminUsername == "" {
+		if s.auth.config.Required && cfg.APIKey == "" {
+			slog.Info("Set SOULSEEKARR_ADMIN_USERNAME and SOULSEEKARR_ADMIN_PASSWORD, or http.admin_username and http.admin_password, to set up browser sign-in")
+		}
 		return nil
 	}
-	return err
+	s.auth.config.setCredentials(cfg.HTTP.AdminUsername, cfg.HTTP.AdminPassword)
+	data, err := json.Marshal(s.auth.config)
+	if err != nil {
+		return err
+	}
+	if _, err := s.app.DB.Exec("INSERT INTO settings(key,value) VALUES('access',?) ON CONFLICT(key) DO NOTHING", data); err != nil {
+		return err
+	}
+	return s.app.GetSetting("access", &s.auth.config)
+}
+
+func (a *access) setCredentials(username, password string) {
+	a.Username = username
+	a.Salt = make([]byte, 16)
+	_, _ = rand.Read(a.Salt)
+	a.Hash = argon2.IDKey([]byte(password), a.Salt, 2, 64*1024, 2, 32)
 }
 func equal(a, b string) bool {
 	x, y := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
@@ -122,7 +146,9 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	config := s.auth.config
 	s.auth.mu.Unlock()
 	sess, ok := s.getSession(r)
-	jsonOut(w, 200, map[string]any{"authenticated": ok, "required": config.Required, "bootstrap": len(config.Hash) == 0 && config.Required, "csrf_token": sess.CSRF})
+	bootstrap := len(config.Hash) == 0 && config.Required
+	jsonOut(w, 200, map[string]any{"authenticated": ok, "required": config.Required, "bootstrap": bootstrap,
+		"setup_with_key": bootstrap && s.app.Config.APIKey != "", "csrf_token": sess.CSRF})
 }
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
@@ -155,7 +181,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		s.auth.attempts++
 		if len(c.Hash) == 0 {
-			problem(w, r, 401, "bootstrap_required", "Set up the first operator with the deployment API key.")
+			problem(w, r, 401, "bootstrap_required", "Set SOULSEEKARR_ADMIN_USERNAME and SOULSEEKARR_ADMIN_PASSWORD, or http.admin_username and http.admin_password, then restart Soulseekarr.")
 			return
 		}
 		hash := argon2.IDKey([]byte(v.Password), c.Salt, 2, 64*1024, 2, 32)
@@ -204,7 +230,7 @@ func (s *Server) changeAccess(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &in) {
 		return
 	}
-	if in.Required == nil || len(in.Username) > 64 || len(in.Password) > 1024 || (in.Password != "" && len(in.Password) < 12) {
+	if in.Required == nil || len(in.Username) > 64 || len(in.Password) > 1024 || (in.Password != "" && len(in.Password) < config.MinAdminPasswordLength) {
 		fail(w, r, app.ErrInvalid)
 		return
 	}
@@ -213,14 +239,12 @@ func (s *Server) changeAccess(w http.ResponseWriter, r *http.Request) {
 	a := s.auth.config
 	a.Required = *in.Required
 	if in.Password != "" {
-		a.Username = strings.TrimSpace(in.Username)
-		if a.Username == "" {
+		username := strings.TrimSpace(in.Username)
+		if username == "" {
 			fail(w, r, app.ErrInvalid)
 			return
 		}
-		a.Salt = make([]byte, 16)
-		_, _ = rand.Read(a.Salt)
-		a.Hash = argon2.IDKey([]byte(in.Password), a.Salt, 2, 64*1024, 2, 32)
+		a.setCredentials(username, in.Password)
 	}
 	if a.Required && len(a.Hash) == 0 {
 		problem(w, r, 400, "password_required", "Enter a username and a password of at least 12 characters.")

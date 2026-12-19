@@ -52,6 +52,7 @@ type Network interface {
 	Status() Status
 	Search(uint32, string) error
 	Browse(context.Context, string) ([]File, error)
+	BrowseFolder(context.Context, string, string) ([]File, error)
 	Download(context.Context, string, File, int64, io.Writer, func(string)) error
 	Publish(uint32, uint32)
 	SendChat(string, string) error
@@ -104,7 +105,8 @@ type Client struct {
 	peers          map[string]*peer
 	addresses      map[string]chan address
 	indirect       map[uint32]chan net.Conn
-	browses        map[string]chan []File
+	browses        map[string]chan browseResult
+	folderBrowses  map[uint32]chan browseResult
 	downloads      map[source]*download
 	incoming       map[transferToken]*download
 	uploadReplies  map[transferToken]chan bool
@@ -148,8 +150,9 @@ func New(ctx context.Context, o Options, h Hooks) (*Client, error) {
 		ctx: ctx, cancel: cancel, opts: o, hooks: h,
 		status: Status{State: "not_configured", Username: o.Username, Listener: "disabled"},
 		peers:  make(map[string]*peer), addresses: make(map[string]chan address),
-		indirect: make(map[uint32]chan net.Conn), browses: make(map[string]chan []File),
-		downloads: make(map[source]*download), incoming: make(map[transferToken]*download),
+		indirect: make(map[uint32]chan net.Conn), browses: make(map[string]chan browseResult),
+		folderBrowses: make(map[uint32]chan browseResult),
+		downloads:     make(map[source]*download), incoming: make(map[transferToken]*download),
 		uploadReplies: make(map[transferToken]chan bool), activeUploads: make(map[upload]context.CancelFunc),
 		uploadSlots: o.UploadSlots, uploadsAllowed: true, maxConnections: 64,
 	}

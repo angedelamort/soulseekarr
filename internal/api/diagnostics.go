@@ -86,7 +86,7 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 	case "demo":
 		add("soulseek_session", "not_configured", "demo", "Demo files are served locally.")
 	case "not_configured":
-		add("soulseek_session", "not_configured", "missing_credentials", "Configure a Soulseek username and password.").Action = "Set soulseek.username and SLSK_PASSWORD_FILE, then restart."
+		add("soulseek_session", "not_configured", "missing_credentials", "Configure a Soulseek username and password.").Action = "Set soulseek.username and soulseek.password in the configuration, then restart."
 	case "login_rejected":
 		add("soulseek_session", "failed", "login_rejected", "Soulseek rejected the sign-in.").Action = "Check the configured Soulseek credentials."
 	default:

@@ -14,6 +14,7 @@ import (
 type peer struct {
 	*wire
 	name string
+	done chan struct{}
 }
 type limitedConn struct {
 	net.Conn
@@ -100,7 +101,7 @@ func (c *Client) initInbound(conn net.Conn) {
 }
 
 func (c *Client) adopt(user string, conn net.Conn) *peer {
-	p := &peer{&wire{Conn: conn}, user}
+	p := &peer{wire: &wire{Conn: conn}, name: user, done: make(chan struct{})}
 	c.mu.Lock()
 	if prev := c.peers[user]; prev != nil {
 		c.mu.Unlock()
@@ -118,6 +119,7 @@ func (c *Client) adopt(user string, conn net.Conn) *peer {
 			if c.peers[user] == p {
 				delete(c.peers, user)
 			}
+			close(p.done)
 			c.mu.Unlock()
 		}()
 		for {
@@ -325,6 +327,8 @@ func (c *Client) peerMessage(p *peer, code uint32, b []byte) {
 		c.sendShares(p, nil, 0, "")
 	case 5:
 		c.browseReply(p.name, b)
+	case 37:
+		c.folderBrowseReply(b)
 	case 9:
 		buf, err := protocol.Unzip(b)
 		if err != nil {

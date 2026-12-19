@@ -1,12 +1,19 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
-  import { api, bytes, title, states, total, done, jobGroup, jobAction } from './model'
-  import type { Job } from './model'
-  let { selectedJob, revision, showError, notify, find }: {
+  import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat } from './model'
+  import type { Job, JobFile, PlayerTrack } from './model'
+  let { selectedJob, revision, showError, notify, find, onPlay }: {
     selectedJob: string; revision: number; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
-    open: (job: Job) => void
+    open: (job: Job) => void; onPlay: (track: PlayerTrack) => void
   } = $props()
+  function play(j: Job, f: JobFile) {
+    if (f.status !== 'completed' || !playableFormat(f.format)) return
+    onPlay({ job: j.id, file: f.id, title: f.name, peer: j.peer, format: f.format })
+  }
+  function playable(j: Job) {
+    return j.files.filter(f => f.status === 'completed' && playableFormat(f.format))
+  }
   const tabs = ['Active', 'Queued', 'Completed', 'Needs attention', 'History']
   let tab = $state('Active')
   let jobs = $state<Job[]>([])
@@ -69,13 +76,15 @@
     <div class="result-head">Name</div>
     {#each jobs.filter(j => jobGroup(j) === tab) as j (j.id)}
       {@const a = jobAction(j)}
+      {@const ready = playable(j)}
       <div class="job-row" class:selected-row={j.id === selectedJob}>
         <a href={'#transfers/' + j.id} class="name-cell"><strong>{j.title}</strong><span>{j.peer} · {j.files.length} {j.files.length === 1 ? 'file' : 'files'}</span></a>
         <div class="job-state"><span>{states[j.status] || title(j.status)}</span><progress value={done(j)} max={total(j) || 1} aria-label={'Progress for ' + j.title}></progress><small>{bytes(done(j))} of {bytes(total(j))}</small></div>
+        {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={16} /></button>{/if}
         {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
       </div>
     {:else}
-      <div class="empty"><span class="empty-icon"><Icon name="Transfers" size={24} /></span><h2>No {tab === 'Needs attention' ? 'transfers need attention' : tab === 'History' ? 'canceled transfers' : tab.toLowerCase() + ' transfers'}</h2>{#if tab === 'Active'}<a href="#search" class="button">Find files</a>{/if}</div>
+      <div class="empty"><span class="empty-icon"><Icon name="Transfers" size={24} /></span><h2>No {tab === 'Needs attention' ? 'transfers need attention' : tab === 'History' ? 'canceled transfers' : tab.toLowerCase() + ' transfers'}</h2>{#if tab === 'Active'}<a href="#search" class="button">Find files</a>{/if}{#if tab === 'History'}<p class="muted">Completed downloads stay under Completed. History keeps canceled jobs.</p>{/if}</div>
     {/each}
     {#if next}<div class="more"><button onclick={() => load(next)}>Load more transfers</button></div>{/if}
   </section>
@@ -100,9 +109,18 @@
       {/if}
       <ul class="file-list">
         {#each j.files as f (f.id)}
-          <li><Icon name="file" size={17} /><div><strong>{f.name}</strong><small>{states[f.status] || f.status}{f.attempts > 1 ? ' · ' + f.attempts + ' attempts' : ''}</small>
-            {#if f.bytes_per_second}<small>{bytes(f.bytes_per_second)}/s{f.downloaded_bytes < f.size ? ' · ~' + Math.ceil((f.size - f.downloaded_bytes) / f.bytes_per_second) + 's' : ''}</small>{/if}
-            {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}</div></li>
+          <li>
+            <Icon name="file" size={17} />
+            <div>
+              <strong>{f.name}</strong>
+              <small>{states[f.status] || f.status}{f.attempts > 1 ? ' · ' + f.attempts + ' attempts' : ''}</small>
+              {#if f.bytes_per_second}<small>{bytes(f.bytes_per_second)}/s{f.downloaded_bytes < f.size ? ' · ~' + Math.ceil((f.size - f.downloaded_bytes) / f.bytes_per_second) + 's' : ''}</small>{/if}
+              {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}
+            </div>
+            {#if f.status === 'completed' && playableFormat(f.format)}
+              <button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={16} /></button>
+            {/if}
+          </li>
         {/each}
       </ul>
       <div class="row wrap">
