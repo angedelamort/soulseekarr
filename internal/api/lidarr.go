@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,23 +18,13 @@ import (
 )
 
 type lidarrConfig struct {
-	URL      string `json:"url"`
-	Key      string `json:"api_key,omitempty"`
-	Download string `json:"download_path"`
-	Root     string `json:"library_root"`
-}
-type lidarrRoot struct {
-	ID   int    `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+	URL string `json:"url"`
+	Key string `json:"api_key,omitempty"`
 }
 type lidarrView struct {
-	URL      string       `json:"url"`
-	Download string       `json:"download_path"`
-	Root     string       `json:"library_root"`
-	Saved    bool         `json:"key_saved"`
-	Version  string       `json:"version,omitempty"`
-	Roots    []lidarrRoot `json:"roots,omitempty"`
+	URL     string `json:"url"`
+	Saved   bool   `json:"key_saved"`
+	Version string `json:"version,omitempty"`
 }
 type lidarrState struct {
 	mu       sync.RWMutex
@@ -44,20 +32,12 @@ type lidarrState struct {
 	revision uint64
 	file     string
 	client   *http.Client
-	importMu sync.Mutex
 	probes   chan struct{}
-}
-type lidarrCommand struct {
-	ID       int    `json:"id,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Instance string `json:"instance,omitempty"`
 }
 
 var (
 	errLidarrKey        = errors.New("Lidarr rejected the API key.")
 	errLidarrConnection = errors.New("Lidarr is unreachable or returned an unexpected response.")
-	errLidarrRoot       = errors.New("The selected library root is unavailable in Lidarr.")
-	errLidarrPath       = errors.New("The completed folder is unavailable in Lidarr, or Lidarr found no importable files.")
 )
 
 func (s *Server) loadLidarr() error {
@@ -117,22 +97,7 @@ func (l *lidarrState) save(c lidarrConfig) error {
 	return nil
 }
 func (c lidarrConfig) view() lidarrView {
-	return lidarrView{URL: c.URL, Download: c.Download, Root: c.Root, Saved: c.Key != ""}
-}
-func absoluteRemote(p string) bool {
-	if len(p) > 1000 || strings.ContainsAny(p, "\x00\r\n") {
-		return false
-	}
-	n := strings.ReplaceAll(p, "\\", "/")
-	if !strings.HasPrefix(n, "/") && !(len(n) >= 3 && n[1:3] == ":/") {
-		return false
-	}
-	for _, v := range strings.Split(n, "/") {
-		if v == ".." || v == "." {
-			return false
-		}
-	}
-	return true
+	return lidarrView{URL: c.URL, Saved: c.Key != ""}
 }
 func (l *lidarrState) request(ctx context.Context, c lidarrConfig, method, endpoint string, body any, out any) error {
 	base, err := url.Parse(c.URL)
@@ -184,17 +149,6 @@ func (l *lidarrState) check(ctx context.Context, c lidarrConfig) (lidarrView, er
 		return v, errLidarrConnection
 	}
 	v.Version = status.Version
-	if err := l.request(ctx, c, "GET", "rootfolder", nil, &v.Roots); err != nil {
-		return v, err
-	}
-	if c.Root != "" {
-		for _, root := range v.Roots {
-			if c.Root == root.Path {
-				return v, nil
-			}
-		}
-		return v, errLidarrRoot
-	}
 	return v, nil
 }
 func (s *Server) getLidarr(w http.ResponseWriter, r *http.Request) {
@@ -228,8 +182,7 @@ func (s *Server) changeLidarr(w http.ResponseWriter, r *http.Request) {
 	if c.Key == "" && (old.URL == "" || strings.TrimRight(old.URL, "/") == c.URL) {
 		c.Key = old.Key
 	}
-	if c.URL == "" || len(c.URL) > 1000 || c.Key == "" || len(c.Key) > 256 || strings.ContainsAny(c.Key, "\r\n") ||
-		(c.Download != "" && !absoluteRemote(c.Download)) || (c.Root != "" && !absoluteRemote(c.Root)) {
+	if c.URL == "" || len(c.URL) > 1000 || c.Key == "" || len(c.Key) > 256 || strings.ContainsAny(c.Key, "\r\n") {
 		fail(w, r, app.ErrInvalid)
 		return
 	}
@@ -250,101 +203,9 @@ func (s *Server) changeLidarr(w http.ResponseWriter, r *http.Request) {
 }
 func lidarrProblem(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, errLidarrKey), errors.Is(err, errLidarrConnection), errors.Is(err, errLidarrRoot), errors.Is(err, errLidarrPath):
+	case errors.Is(err, errLidarrKey), errors.Is(err, errLidarrConnection):
 		problem(w, r, 502, "lidarr_error", err.Error())
 	default:
 		fail(w, r, err)
 	}
-}
-func (s *Server) lidarrImport(w http.ResponseWriter, r *http.Request) {
-	job, err := s.app.Job(r.PathValue("id"))
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	c := s.lidarr.current()
-	key := "lidarr_import:" + job.ID
-	s.lidarr.importMu.Lock()
-	defer s.lidarr.importMu.Unlock()
-	var cmd lidarrCommand
-	if err := s.app.GetSetting(key, &cmd); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		fail(w, r, err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-	defer cancel()
-	if r.Method == "GET" {
-		if r.URL.Query().Get("refresh") == "1" && cmd.ID > 0 {
-			if cmd.Instance != c.URL {
-				fail(w, r, app.ErrConflict)
-				return
-			}
-			var updated lidarrCommand
-			if err := s.lidarr.request(ctx, c, "GET", "command/"+strconv.Itoa(cmd.ID), nil, &updated); err != nil {
-				lidarrProblem(w, r, err)
-				return
-			}
-			if updated.ID != cmd.ID {
-				lidarrProblem(w, r, errLidarrConnection)
-				return
-			}
-			cmd.Status = updated.Status
-			if err = s.app.SetSetting(key, cmd); err != nil {
-				fail(w, r, err)
-				return
-			}
-		}
-		jsonOut(w, 200, map[string]any{"id": cmd.ID, "status": cmd.Status})
-		return
-	}
-	if job.Status != "completed" || c.URL == "" || c.Key == "" {
-		fail(w, r, app.ErrConflict)
-		return
-	}
-	if cmd.ID > 0 {
-		jsonOut(w, 202, map[string]any{"id": cmd.ID, "status": cmd.Status})
-		return
-	}
-	if cmd.Status == "submitting" {
-		problem(w, r, 409, "import_unknown", "A previous request may have reached Lidarr. Check Lidarr’s Tasks before importing again.")
-		return
-	}
-	base := c.Download
-	if base == "" || job.DownloadRoot != s.app.DownloadFolder() {
-		base = job.DownloadRoot
-	}
-	sep := "/"
-	if strings.Contains(base, "\\") {
-		sep = "\\"
-	}
-	candidate := strings.TrimRight(base, "/\\") + sep + strings.ReplaceAll(filepath.ToSlash(job.Directory), "/", sep)
-	var files []struct{ Path string }
-	if err = s.lidarr.request(ctx, c, "GET", "manualimport?"+url.Values{"folder": []string{candidate}, "filterExistingFiles": []string{"false"}}.Encode(), nil, &files); err != nil || len(files) == 0 {
-		if errors.Is(err, errLidarrKey) {
-			lidarrProblem(w, r, err)
-		} else {
-			lidarrProblem(w, r, errLidarrPath)
-		}
-		return
-	}
-	cmd = lidarrCommand{Status: "submitting", Instance: c.URL}
-	if err = s.app.SetSetting(key, cmd); err != nil {
-		fail(w, r, err)
-		return
-	}
-	var sent lidarrCommand
-	payload := map[string]string{"name": "DownloadedAlbumsScan", "path": candidate, "importMode": "copy"}
-	if err = s.lidarr.request(ctx, c, "POST", "command", payload, &sent); err != nil || sent.ID <= 0 {
-		problem(w, r, 502, "import_unknown", "Lidarr did not confirm the import command. Check Lidarr’s Tasks before trying again.")
-		return
-	}
-	cmd.ID, cmd.Status = sent.ID, sent.Status
-	if cmd.Status == "" {
-		cmd.Status = "queued"
-	}
-	if err = s.app.SetSetting(key, cmd); err != nil {
-		fail(w, r, err)
-		return
-	}
-	jsonOut(w, 202, map[string]any{"id": cmd.ID, "status": cmd.Status})
 }

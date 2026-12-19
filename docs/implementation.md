@@ -1,6 +1,6 @@
 # Implementation status
 
-This first release covers the Go daemon, embedded Svelte UI, REST and SSE, scoped settings and diagnostics, SQLite transfer state, the optional MCP adapter, and a Lidarr command handoff for completed downloads. [Running and configuring the daemon](../README.md)
+This first release covers the Go daemon, embedded Svelte UI, REST and SSE, scoped settings and diagnostics, SQLite transfer state, the optional MCP adapter, and the Lidarr indexer and download-client bridge. [Running and configuring the daemon](../README.md)
 
 | Area | Behavior in this release |
 | --- | --- |
@@ -9,7 +9,7 @@ This first release covers the Go daemon, embedded Svelte UI, REST and SSE, scope
 | Search and shares | Result views are bounded and page by stable revisions. The UI groups matching tracks and albums in the fetched pages using folder context and, for tracks, reported duration. Share indexes are rebuilt in memory on startup and rescan. |
 | Chat | Private-message send and receive, local history and unread counts, and simulated replies in demo mode. |
 | Diagnostics | Local database and folder checks, listener state, available space, share scan status, and sanitized failed transfers. Inbound reachability stays unknown until measured externally. |
-| Lidarr | Completed-transfer imports through the optional Lidarr connection. The Newznab and SABnzbd bridge provides live discovery of single-disc FLAC and MP3 albums, durable grabs, queue status, and completed folders for Lidarr. [Bridge setup](lidarr-integration.md#setup) |
+| Lidarr | The optional Lidarr connection checks expected album tracks before a grab. The Newznab and SABnzbd bridge provides live discovery of single-disc FLAC and MP3 albums, durable grabs, queue status, and completed folders for Lidarr. Import completed files from Lidarr. [Bridge setup](lidarr-integration.md#setup) |
 | MCP | Optional Streamable HTTP, bounded read tools, explicit write permissions, and result-ID based queueing. |
 | Follow-on work | Public chat rooms, incremental persisted share scanning, observed-speed ranking, library matching, and the performance budgets in the design still need implementation or measurement. |
 

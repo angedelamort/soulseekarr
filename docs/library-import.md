@@ -24,19 +24,11 @@ The Newznab indexer lets Lidarr find Soulseekarr releases. The paired SABnzbd-co
 
 ### When the search starts in Soulseekarr
 
-Queue the selected album in Soulseekarr and let it finish in the same download inbox. Use Lidarr’s **Wanted → Manual Import** with that completed folder, or use **Import with Lidarr** from the completed transfer after configuring the optional connection. In both cases Lidarr places the organized album into the same shared library. This also gives Lidarr the chance to register the tracks against the right release. [Lidarr manual import](https://github.com/Servarr/Wiki/blob/master/lidarr/faq.md) · [Lidarr naming settings](https://github.com/Servarr/Wiki/blob/master/lidarr/settings.md)
-
-For the optional API handoff, send the completed folder and validated artist or release information to Lidarr. Verify which files landed in its library before showing the import as finished. Keep the completed transfer available when Lidarr reports an actionable error. Soularr demonstrates the general handoff from a Soulseek client. [Soularr workflow](https://github.com/mrusse/soularr#readme)
+Queue the selected album in Soulseekarr and let it finish in the same download inbox. Use Lidarr’s **Wanted → Manual Import** with that completed folder. Lidarr places the organized album into the same shared library and can register the tracks against the right release. [Lidarr manual import](https://github.com/Servarr/Wiki/blob/master/lidarr/faq.md) · [Lidarr naming settings](https://github.com/Servarr/Wiki/blob/master/lidarr/settings.md)
 
 ### Artist setup before import
 
-Connect the instance under [Settings → Integrations → Lidarr](ui-ux.md#connecting-lidarr-in-settings). Lidarr’s completed-download import uses its own artist, album, and release records. Check whether the album artist exists by MusicBrainz artist ID when available. For a name-only match, show the candidate and its release so the user can confirm the correct artist. [Lidarr import service](https://github.com/Lidarr/Lidarr/blob/develop/src/NzbDrone.Core/MediaFiles/TrackImport/Manual/ManualImportService.cs) · [Lidarr artist API](https://github.com/Lidarr/Lidarr/blob/develop/src/Lidarr.Api.V1/Artist/ArtistController.cs)
-
-- **Artist already in Lidarr.** Use the existing artist record and its library path. Resolve the album and release there, and show the destination before import.
-- **Artist missing.** Offer **Add artist and import** with the matched identity, chosen library root, and Lidarr’s quality and metadata profiles. Default to monitoring **None** and leave **Search for missing albums** off, so the action is scoped to the current download. Show **Waiting for Lidarr to load the artist’s albums** if the release data is still pending. [Lidarr artist setup](https://wiki.servarr.com/lidarr/quick-start-guide)
-- **Match unresolved.** Keep the download ready in the inbox and show the selection or metadata error. Let the user select a match or retry.
-
-Keep artist creation and file import as distinct steps in the import job. Save the remote artist ID after creation. If the request times out or the daemon restarts, recheck Lidarr by MusicBrainz artist ID before retrying. Verify that the intended album and release are available before handing over the files. Test both existing and new artist imports against the pinned Lidarr version, including delayed metadata and a lost response after artist creation.
+Lidarr’s completed-download import uses its own artist, album, and release records. Match the artist in Lidarr, then import the completed folder. Soulseekarr does not submit Lidarr import commands. [Lidarr import service](https://github.com/Lidarr/Lidarr/blob/develop/src/NzbDrone.Core/MediaFiles/TrackImport/Manual/ManualImportService.cs) · [Lidarr artist API](https://github.com/Lidarr/Lidarr/blob/develop/src/Lidarr.Api.V1/Artist/ArtistController.cs)
 
 ## Organize in Soulseekarr without Lidarr
 
@@ -51,7 +43,7 @@ For music that is already shared, use Lidarr’s rename tools when it owns the l
 
 | State | What the operator can see and do |
 | --- | --- |
-| **Ready to import** | The finished download shows **Import to library** with the destination and the configured organizer. |
+| **Ready to import** | The finished download stays in the completed folder. Import it from Lidarr, or from a later built-in organizer. |
 | **Needs review** | A single panel shows the competing releases, unmatched tracks, or conflicting destinations. Choose the edition, inspect proposed paths, or leave the download in the inbox. |
 | **Imported** | See the library path and, if sharing is enabled for that root, the share index status. A transfer can be complete while its library import is still pending. |
 | **Indexed for sharing** | Show when the organized files appear in an enabled share index. Provide a link to the listed folder in Shares. |

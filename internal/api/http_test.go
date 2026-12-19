@@ -212,46 +212,23 @@ func eventually(t *testing.T, fn func() bool) {
 	t.Fatal("application state did not converge")
 }
 
-func TestSearchQueueAndLidarrHandoff(t *testing.T) {
+func TestSearchQueueAndLidarrConnection(t *testing.T) {
 	h, a := testServer(t, false)
 	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
-	var imports atomic.Int32
-	var importedPath atomic.Value
 	l := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Api-Key") != "fixture-lidarr-key" {
 			w.WriteHeader(401)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/lidarr/api/v1/system/status":
+		if r.URL.Path == "/lidarr/api/v1/system/status" {
 			fmt.Fprint(w, `{"version":"fixture-3.0"}`)
-		case r.URL.Path == "/lidarr/api/v1/rootfolder":
-			fmt.Fprint(w, `[{"id":1,"name":"Music","path":"/library"}]`)
-		case r.URL.Path == "/lidarr/api/v1/manualimport":
-			folder := r.URL.Query().Get("folder")
-			importedPath.Store(folder)
-			if !strings.HasPrefix(folder, "/remote/complete/") {
-				http.NotFound(w, r)
-				return
-			}
-			fmt.Fprint(w, `[{"path":"/remote/complete/fixture.flac"}]`)
-		case r.URL.Path == "/lidarr/api/v1/command" && r.Method == "POST":
-			var b map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b["name"] != "DownloadedAlbumsScan" || b["path"] != importedPath.Load() || b["importMode"] != "copy" {
-				http.Error(w, "invalid command", 400)
-				return
-			}
-			imports.Add(1)
-			fmt.Fprint(w, `{"id":849,"status":"queued"}`)
-		case r.URL.Path == "/lidarr/api/v1/command/849":
-			fmt.Fprint(w, `{"id":849,"status":"completed"}`)
-		default:
-			http.NotFound(w, r)
+			return
 		}
+		http.NotFound(w, r)
 	}))
 	defer l.Close()
-	lidarr := map[string]string{"url": l.URL + "/lidarr", "api_key": "fixture-lidarr-key", "download_path": "/remote/complete", "library_root": "/library"}
+	lidarr := map[string]string{"url": l.URL + "/lidarr", "api_key": "fixture-lidarr-key"}
 	path := "/api/v1/integrations/lidarr"
 	if w := call(t, h, "POST", path+"/test", lidarr, 200, admin); strings.Contains(w.Body.String(), "fixture-lidarr-key") {
 		t.Fatal("test exposed key")
@@ -291,16 +268,7 @@ func TestSearchQueueAndLidarrHandoff(t *testing.T) {
 	eventually(t, func() bool {
 		return result[app.Job](t, call(t, h, "GET", transfer, nil, 200, admin)).Status == "completed"
 	})
-	for range 2 {
-		call(t, h, "POST", transfer+"/lidarr", nil, 202, admin)
-	}
-	if imports.Load() != 1 {
-		t.Fatalf("Lidarr commands %d", imports.Load())
-	}
-	update := result[lidarrCommand](t, call(t, h, "GET", transfer+"/lidarr?refresh=1", nil, 200, admin))
-	if update.Status != "completed" {
-		t.Fatalf("unexpected command status %+v", update)
-	}
+	call(t, h, "GET", transfer+"/lidarr", nil, 404, admin)
 }
 
 func TestLidarrDoesNotForwardCredentialsOnRedirect(t *testing.T) {

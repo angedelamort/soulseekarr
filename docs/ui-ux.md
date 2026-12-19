@@ -75,7 +75,7 @@ Use one row per job. A row presents title, peer, current state, progress, and it
 
 Bulk controls can follow once the single-job flow is clear. Keep Cancel in the detail panel or overflow menu and state that partial files are kept. Support a direct link to a transfer so the Search success action opens the correct job. Keep focus near the current job if a live state transition moves it to another view and announce where it moved.
 
-For configured library profiles, a finished transfer shows **Import to library** or its current import status. If a match needs review, show the proposed edition and destination paths in the transfer detail so the user can resolve it without leaving the job. [Library import flow](library-import.md#what-it-looks-like-in-the-app)
+A finished transfer stays in the completed-download folder. Import it from Lidarr. [Library import flow](library-import.md#what-it-looks-like-in-the-app)
 
 Show the selected edition in transfer details. If one file fails after seven finish, show **7 of 8 downloaded** and **Retry failed files**. For a known missing track, offer **Find missing track** with artist, album, and title prefilled. Show the candidate’s edition and source before starting a replacement download.
 
@@ -95,13 +95,11 @@ Under **Settings → Access**, **Require sign-in** controls the opening screen. 
 
 ### Connecting Lidarr in Settings
 
-Use this optional connection for **Import with Lidarr** on a transfer started in Soulseekarr. For searches started in Lidarr, set up the bridge's Newznab and SABnzbd entries in Lidarr. [Both paths into the library](library-import.md#let-lidarr-organize-the-library) · [Bridge setup](lidarr-integration.md#setup)
+Use this optional connection so the Lidarr bridge can check expected album tracks before a grab. For searches started in Lidarr, set up the bridge's Newznab and SABnzbd entries in Lidarr. Import completed Soulseekarr downloads from Lidarr. [Both paths into the library](library-import.md#let-lidarr-organize-the-library) · [Bridge setup](lidarr-integration.md#setup)
 
-1. Open **Settings → Integrations → Lidarr** and enter the **Lidarr URL** and **API key**. On a shared Docker network the URL could be `http://lidarr:8686`. Use the address reachable from the Soulseekarr container. The key comes from Lidarr’s **Settings → General** and appears as **Key saved** after setup. [Lidarr General settings](https://github.com/Servarr/Wiki/blob/master/lidarr/settings.md#security)
-2. **Test connection** checks the API and shows the Lidarr version. After a successful test, choose a **Library root** from Lidarr’s list and see the default profiles for new artists. If the containers see completed downloads at different paths, show a **Download path in Lidarr** field beside the Soulseekarr path.
-3. **Save connection** makes Lidarr available as an import destination. Show connection and path check results independently, with actionable messages such as **API key rejected**, **No library root configured in Lidarr**, or **Lidarr cannot see the completed-download folder**. Enable **Automatically import completed downloads** by choice once the paths and import flow have been verified.
-
-The transfer’s import screen shows whether the album artist is already in Lidarr. For an existing artist, show the actual library destination and **Import with Lidarr**. For a missing artist, show the matched artist, root, and profiles with **Add artist and import**. If the match is ambiguous, let the user pick the artist and release first. [Artist matching and handoff](library-import.md#artist-setup-before-import)
+1. Open **Settings → Lidarr** and enter the **Lidarr URL** and **API key**. On a shared Docker network the URL could be `http://lidarr:8686`. Use the address reachable from the Soulseekarr container. The key comes from Lidarr’s **Settings → General** and appears as **Key saved** after setup. [Lidarr General settings](https://github.com/Servarr/Wiki/blob/master/lidarr/settings.md#security)
+2. **Test connection** checks the API and shows the Lidarr version.
+3. **Save settings** stores the connection. Show actionable messages such as **API key rejected** or **Lidarr is unreachable**.
 
 ## Messages
 

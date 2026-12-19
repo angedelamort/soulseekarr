@@ -640,7 +640,7 @@ paths:
   /api/v1/integrations/lidarr/test:
     post:
       operationId: testLidarrConnection
-      summary: Read Lidarr version and library roots
+      summary: Read Lidarr version
       parameters:
         - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -676,33 +676,6 @@ paths:
       responses:
         '200':
           description: Applied settings and Newznab and SABnzbd connection details
-          content:
-            application/json:
-              schema: {}
-        default: { $ref: '#/components/responses/Error' }
-  /api/v1/transfers/{id}/lidarr:
-    get:
-      operationId: getLidarrCommand
-      summary: Read or refresh the recorded Lidarr command
-      parameters:
-        - $ref: '#/components/parameters/Id'
-        - $ref: '#/components/parameters/Refresh'
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema: {}
-        default: { $ref: '#/components/responses/Error' }
-    post:
-      operationId: startLidarrImport
-      summary: Preflight a completed folder and submit a Lidarr scan
-      parameters:
-        - $ref: '#/components/parameters/Id'
-        - $ref: '#/components/parameters/CSRF'
-      responses:
-        '202':
-          description: Operation accepted
           content:
             application/json:
               schema: {}
@@ -743,7 +716,6 @@ components:
       in: query
       description: URL-encoded JSON matching the Filters schema.
       schema: { type: string }
-    Refresh: { name: refresh, in: query, schema: { type: integer, enum: [1] } }
     Idempotency: { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 128 } }
     LastEventId: { name: Last-Event-ID, in: header, schema: { type: string } }
     CSRF: { name: X-CSRF-Token, in: header, schema: { type: string } }
@@ -889,6 +861,4 @@ components:
       properties:
         url: { type: string, format: uri }
         api_key: { type: string, writeOnly: true }
-        download_path: { type: string }
-        library_root: { type: string }
 

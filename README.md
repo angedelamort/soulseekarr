@@ -54,11 +54,11 @@ In **Settings → Schedule**, choose a time zone, paint allowed hours, then enab
 
 To search and grab from inside Lidarr, turn on **Enable Lidarr bridge** under **Settings → Lidarr** and click **Save settings**. Use the generated keys and paths shown there to add Soulseekarr as a **SABnzbd** download client and a **Newznab** indexer. Give Lidarr access to the completed-download folder and enable Completed Download Handling. Lidarr talks to Soulseekarr using the bridge keys and imports the completed files. [Set up Lidarr search and grab](docs/lidarr-integration.md#setup)
 
-Open **Connect to Lidarr (optional)** under **Settings → Lidarr** and save the **Lidarr URL** and **Lidarr API key** to check expected album tracks before a grab. The same connection enables **Import with Lidarr** for completed jobs in **Transfers**. For those imports, set **Download path in Lidarr** to the completed-download path Lidarr sees when the two apps use different mounts.
+Open **Connect to Lidarr (optional)** under **Settings → Lidarr** and save the **Lidarr URL** and **Lidarr API key** to check expected album tracks before a grab.
 
 Soulseekarr stores the optional connection beside the SQLite database in a private file. The key is write-only through the app.
 
-The import action checks that Lidarr sees the completed folder through Manual Import, then submits a copy-oriented scan and saves the command ID. Lidarr chooses the artist, release, and final library destination. A completed command reports Lidarr's task state. Verify the tracks in Lidarr after an import. Manual Import in Lidarr remains available for matching a different edition or adding an artist. [Lidarr API documentation](https://lidarr.audio/docs/api/) · [Lidarr import troubleshooting](https://wiki.servarr.com/lidarr/troubleshooting)
+Albums queued in Soulseekarr finish in the completed-download folder. Import those files from Lidarr with **Wanted → Manual Import**. Lidarr chooses the artist, release, and library destination. Give Lidarr access to the completed-download folder, using the path Lidarr sees. [Lidarr import troubleshooting](https://wiki.servarr.com/lidarr/troubleshooting)
 
 ## REST, SSE, and MCP
 

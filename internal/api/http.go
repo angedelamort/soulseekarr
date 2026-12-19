@@ -106,8 +106,6 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	op("DELETE /api/v1/integrations/lidarr", s.removeLidarr)
 	op("POST /api/v1/integrations/lidarr/test", s.changeLidarr)
 	op("PUT /api/v1/integrations/lidarr/bridge", s.bridge.change)
-	op("GET /api/v1/transfers/{id}/lidarr", s.lidarrImport)
-	op("POST /api/v1/transfers/{id}/lidarr", s.lidarrImport)
 	op("GET /api/v1/transfers/{id}/files/{file}/content", s.transferFile)
 	diag("GET /api/v1/diagnostics", s.snapshot)
 	diag("POST /api/v1/diagnostics/checks", s.startChecks)

@@ -20,25 +20,14 @@
   let next = $state('')
   let focused = $derived(jobs.find(j => j.id === selectedJob))
   let lastSelected = ''
-  let lidarr = $state(false)
-  let importID = $state<number>()
-  let importStatus = $state('')
-  let importing = $state(false)
 
   $effect(() => { const id = selectedJob; const change = revision; void change; untrack(() => void load('', id)) })
   $effect(() => {
     if (focused && focused.id !== lastSelected) {
       lastSelected = focused.id
-      untrack(() => { tab = jobGroup(focused!); importID = undefined; importStatus = '' })
+      untrack(() => { tab = jobGroup(focused!) })
     }
     if (!selectedJob) lastSelected = ''
-  })
-  $effect(() => {
-    if (selectedJob) untrack(async () => {
-      lidarr = (await api<{key_saved: boolean; url: string}>('/integrations/lidarr').catch(() => undefined))?.key_saved || false
-      const prior = await api<{id?: number; status?: string}>('/transfers/' + selectedJob + '/lidarr').catch(() => undefined)
-      if (prior?.id) { importID = prior.id; importStatus = prior.status || 'queued' }
-    })
   })
   async function load(cursor = '', id = selectedJob) {
     try {
@@ -57,14 +46,6 @@
       tab = jobGroup(updated)
       notify(states[updated.status] || updated.status)
     } catch (e) { showError(e) }
-  }
-  async function sendImport(j: Job, refresh = false) {
-    importing = true
-    try {
-      const r = await api<{id?: number; status?: string}>('/transfers/' + j.id + '/lidarr' + (refresh ? '?refresh=1' : ''), refresh ? 'GET' : 'POST')
-      importID = r.id; importStatus = r.status || 'queued'
-    } catch (e) { showError(e) }
-    finally { importing = false }
   }
 </script>
 
@@ -100,12 +81,6 @@
       {#if j.next_retry_at}<p class="muted">Next retry {new Date(j.next_retry_at).toLocaleTimeString()}</p>{/if}
       {#if j.status === 'completed'}
         <p class="path">{j.directory}</p>
-        {#if lidarr}
-          <div class="row wrap">
-            {#if importID}<span class="muted">Lidarr command · {title(importStatus)}</span><button disabled={importing} onclick={() => sendImport(j, true)}>Refresh</button>
-            {:else}<button disabled={importing} onclick={() => sendImport(j)}>Import with Lidarr</button>{/if}
-          </div>
-        {/if}
       {/if}
       <ul class="file-list">
         {#each j.files as f (f.id)}

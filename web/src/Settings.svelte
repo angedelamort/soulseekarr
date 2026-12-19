@@ -16,8 +16,7 @@
     { id: 'diagnostics', label: 'Diagnostics' },
   ] as const
   let selected = $derived(tabs.find(tab => tab.id === page)?.id || 'general')
-  type Root = { id: number; path: string; name: string }
-  type Lidarr = { url: string; download_path: string; library_root: string; key_saved: boolean; version?: string; roots?: Root[] }
+  type Lidarr = { url: string; key_saved: boolean; version?: string }
   let diagnostics = $state<Snapshot>()
   let storage = $state<StorageSettings>()
   let downloadFolder = $state('')
@@ -34,14 +33,13 @@
   let keyField = $state<HTMLInputElement>()
   let creatingKey = $state(false)
   let lidarr = $state<Lidarr>()
-  let lidarrDraft = $state({ url: '', api_key: '', download_path: '', library_root: '' })
+  let lidarrDraft = $state({ url: '', api_key: '' })
   let lidarrProbe = $state<Lidarr>()
   let lidarrAction = $state<'test' | 'save' | 'remove'>()
   let lidarrInfo = $derived(lidarrProbe ?? lidarr)
   let lidarrURL = $derived(lidarrDraft.url.trim().replace(/\/+$/, ''))
   let canReuseLidarrKey = $derived(!!lidarr?.key_saved && lidarrURL === lidarr.url)
-  let connectionChanged = $derived(!!lidarr && (lidarrURL !== lidarr.url || !!lidarrDraft.api_key ||
-    lidarrDraft.download_path !== lidarr.download_path || lidarrDraft.library_root !== lidarr.library_root))
+  let connectionChanged = $derived(!!lidarr && (lidarrURL !== lidarr.url || !!lidarrDraft.api_key))
   type Bridge = {
     enabled: boolean
     setup_artist: string
@@ -138,7 +136,7 @@
   }
   function setLidarr(value: Lidarr) {
     lidarr = value
-    lidarrDraft = { url: value.url, api_key: '', download_path: value.download_path, library_root: value.library_root }
+    lidarrDraft = { url: value.url, api_key: '' }
     lidarrProbe = undefined
   }
   async function testLidarr() {
@@ -192,7 +190,7 @@
     lidarrAction = 'remove'
     try {
       await api('/integrations/lidarr', 'DELETE')
-      setLidarr({ url: '', download_path: '', library_root: '', key_saved: false })
+      setLidarr({ url: '', key_saved: false })
       notify('Lidarr connection removed')
     } catch (e) { showError(e) }
     finally { lidarrAction = undefined }
@@ -291,7 +289,7 @@
             <section class="settings-form" aria-labelledby="lidarr-connection">
               <div>
                 <h3 id="lidarr-connection">Connect to Lidarr (optional)</h3>
-                <p class="muted">Check album track lists before a grab and import completed downloads from the Transfers page.</p>
+                <p class="muted">Check album track lists before a grab.</p>
               </div>
               <label class="settings-field">
                 <span>Lidarr URL</span>
@@ -303,8 +301,6 @@
                 <input type="password" bind:value={lidarrDraft.api_key} placeholder={canReuseLidarrKey ? 'Key saved' : 'Enter API key'}
                   required={connectionChanged && !canReuseLidarrKey} disabled={!!lidarrAction} oninput={() => { lidarrProbe = undefined }} autocomplete="off" />
               </label>
-              <label class="settings-field"><span>Download path in Lidarr</span><input bind:value={lidarrDraft.download_path} placeholder={storage?.download_folder || '/downloads/complete'} disabled={!!lidarrAction} /></label>
-              {#if lidarrInfo?.roots?.length}<label class="settings-field"><span>Library root</span><select bind:value={lidarrDraft.library_root} disabled={!!lidarrAction}><option value="">Default Lidarr match</option>{#each lidarrInfo.roots as r (r.id)}<option value={r.path}>{r.name || r.path}</option>{/each}</select></label>{/if}
               <div class="row wrap">
                 <button type="button" disabled={!!lidarrAction || !lidarrURL} onclick={testLidarr}>{lidarrAction === 'test' ? 'Testing…' : 'Test connection'}</button>
                 {#if lidarr.key_saved}<button type="button" disabled={!!lidarrAction} onclick={removeLidarr}>Remove connection</button>{/if}
