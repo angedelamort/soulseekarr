@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,6 +93,22 @@ func TestOperatorCanConfigureStorageAndChat(t *testing.T) {
 	call(t, h, "PUT", "/api/v1/settings/download-folder", download, 200, operator)
 	if got := a.DownloadFolder(); got != completed {
 		t.Fatalf("download folder = %q, want %q", got, completed)
+	}
+	incomplete := filepath.Join(t.TempDir(), "partials")
+	call(t, h, "PUT", "/api/v1/settings/incomplete-folder", map[string]string{"incomplete_folder": incomplete}, 403, diagnostics)
+	call(t, h, "PUT", "/api/v1/settings/incomplete-folder", map[string]string{"incomplete_folder": "relative"}, 400, operator)
+	call(t, h, "PUT", "/api/v1/settings/incomplete-folder", map[string]string{"incomplete_folder": incomplete}, 200, operator)
+	if got := a.IncompleteFolder(); got != incomplete {
+		t.Fatalf("incomplete folder = %q, want %q", got, incomplete)
+	}
+	if _, err := os.Stat(incomplete); err != nil {
+		t.Fatalf("incomplete folder was not created: %v", err)
+	}
+	movedCompleted := filepath.Join(t.TempDir(), "finished")
+	movedIncomplete := filepath.Join(filepath.Dir(movedCompleted), "partials")
+	call(t, h, "PUT", "/api/v1/settings/storage", map[string]string{"download_folder": movedCompleted, "incomplete_folder": movedIncomplete}, 200, operator)
+	if got := a.StorageSettings(); got.DownloadFolder != movedCompleted || got.IncompleteFolder != movedIncomplete {
+		t.Fatalf("storage folders = %+v", got)
 	}
 	call(t, h, "PUT", "/api/v1/settings/share-folders", map[string]any{"share_folders": []config.Share{{Name: "Fixture", Path: shared}}}, 200, operator)
 	eventually(t, func() bool {
@@ -269,6 +286,85 @@ func TestSearchQueueAndLidarrConnection(t *testing.T) {
 		return result[app.Job](t, call(t, h, "GET", transfer, nil, 200, admin)).Status == "completed"
 	})
 	call(t, h, "GET", transfer+"/lidarr", nil, 404, admin)
+}
+
+type soulseekFixture struct {
+	engine.Demo
+	mu     sync.Mutex
+	status engine.Status
+}
+
+func (f *soulseekFixture) Status() engine.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+func (f *soulseekFixture) Connect(username, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = engine.Status{State: "connected", Username: username, Port: 50300, Listener: "listening"}
+	if password != "fixture-password" {
+		f.status.State = "login_rejected"
+	}
+	if f.Demo.Hooks.Changed != nil {
+		f.Demo.Hooks.Changed()
+	}
+	return nil
+}
+func (f *soulseekFixture) Disconnect() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = engine.Status{State: "not_configured", Listener: "disabled"}
+	if f.Demo.Hooks.Changed != nil {
+		f.Demo.Hooks.Changed()
+	}
+}
+
+func TestSoulseekAccountConnectsFromSettings(t *testing.T) {
+	fixture := &soulseekFixture{status: engine.Status{State: "not_configured", Listener: "disabled"}}
+	h, a := testServerWithNetwork(t, true, func(d engine.Demo) engine.Network {
+		fixture.Demo = d
+		return fixture
+	})
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	key := result[map[string]any](t, call(t, h, "POST", "/api/v1/api-keys", map[string]string{"name": "diag", "scope": "diagnostics"}, 201, admin))
+	diag := map[string]string{"Authorization": "Bearer " + key["key"].(string)}
+	empty := result[app.SoulseekSettings](t, call(t, h, "GET", "/api/v1/settings/soulseek", nil, 200, admin))
+	if empty.Username != "" || empty.PasswordSaved || empty.State != "not_configured" {
+		t.Fatalf("unexpected empty settings: %+v", empty)
+	}
+	call(t, h, "PUT", "/api/v1/settings/soulseek", map[string]string{"username": "adlm_test", "password": "fixture-password"}, 403, diag)
+	connected := result[map[string]any](t, call(t, h, "PUT", "/api/v1/settings/soulseek", map[string]string{"username": "adlm_test", "password": "fixture-password"}, 200, admin))
+	if connected["username"] != "adlm_test" || connected["password_saved"] != true || connected["state"] != "connected" || strings.Contains(fmt.Sprint(connected), "fixture-password") {
+		t.Fatalf("connect response: %+v", connected)
+	}
+	reused := result[app.SoulseekSettings](t, call(t, h, "PUT", "/api/v1/settings/soulseek", map[string]string{"username": "adlm_test"}, 200, admin))
+	if reused.State != "connected" || !reused.PasswordSaved {
+		t.Fatalf("password reuse: %+v", reused)
+	}
+	saved, err := os.ReadFile(filepath.Join(filepath.Dir(a.Config.Storage.Database), ".soulseek-connection.json"))
+	if err != nil || !strings.Contains(string(saved), `"username":"adlm_test"`) {
+		t.Fatalf("saved account: %s %v", saved, err)
+	}
+	reopened, err := app.Open(context.Background(), a.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if user, pass := reopened.SoulseekCredentials(); user != "adlm_test" || pass != "fixture-password" {
+		t.Fatalf("reloaded credentials user=%q", user)
+	}
+	call(t, h, "DELETE", "/api/v1/settings/soulseek", nil, 204, admin)
+	cleared := result[app.SoulseekSettings](t, call(t, h, "GET", "/api/v1/settings/soulseek", nil, 200, admin))
+	if cleared.Username != "" || cleared.PasswordSaved || cleared.State != "not_configured" {
+		t.Fatalf("disconnect: %+v", cleared)
+	}
+}
+
+func TestDemoRejectsSoulseekConnect(t *testing.T) {
+	h, _ := testServer(t, true)
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	call(t, h, "PUT", "/api/v1/settings/soulseek", map[string]string{"username": "adlm_test", "password": "fixture-password"}, 400, admin)
 }
 
 func TestLidarrDoesNotForwardCredentialsOnRedirect(t *testing.T) {

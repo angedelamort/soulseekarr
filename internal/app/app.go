@@ -46,6 +46,7 @@ type Service struct {
 	running          map[string]context.CancelFunc
 	wake             chan struct{}
 	downloadFolder   string
+	incompleteFolder string
 	traffic          TrafficSettings
 	transfersAllowed bool
 	downloadRate     engine.Bandwidth
@@ -56,6 +57,11 @@ type Service struct {
 	shareFolders    []config.Share
 	shareGeneration uint64
 	scanning        bool
+
+	soulseekMu    sync.Mutex
+	soulseekUser  string
+	soulseekPass  string
+	soulseekSaved bool
 }
 
 func Open(ctx context.Context, cfg config.Config) (*Service, error) {
@@ -79,6 +85,9 @@ func Open(ctx context.Context, cfg config.Config) (*Service, error) {
 		err = s.loadTraffic()
 	}
 	if err == nil {
+		err = s.loadSoulseekAccount()
+	}
+	if err == nil {
 		err = s.loadJobs()
 	}
 	if err == nil {
@@ -89,7 +98,7 @@ func Open(ctx context.Context, cfg config.Config) (*Service, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, dir := range []string{s.downloadFolder, cfg.Transfers.IncompleteDir} {
+	for _, dir := range []string{s.downloadFolder, s.incompleteFolder} {
 		_ = os.MkdirAll(dir, 0700)
 	}
 	return s, nil

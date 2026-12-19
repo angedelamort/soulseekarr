@@ -57,6 +57,7 @@ export type StorageSettings = {
   download_folder: string; incomplete_folder: string; download_env?: string;
   share_folders: ShareFolder[]; shares_env?: string
 }
+export type SoulseekSettings = { username: string; password_saved: boolean; state: string; port?: number }
 export type Conversation = { peer: string; unread: number }
 export type ChatMessage = { id: number; text: string; sent_at: string; outgoing: boolean; unread: boolean }
 export type Check = { name: string; status: string; message: string; action?: string; free_bytes?: number; checked_at?: string }

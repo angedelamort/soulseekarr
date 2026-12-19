@@ -488,6 +488,35 @@ func TestBrowseDecodesAvailableFilesWhenShareExceedsLimit(t *testing.T) {
 	}
 }
 
+func TestConnectUpdatesCredentials(t *testing.T) {
+	server := newServer(t, false)
+	c, err := New(context.Background(), Options{Server: server.Addr().String(), AllowPrivate: true}, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start()
+	defer c.Close()
+	if c.Status().State != "not_configured" {
+		t.Fatalf("want not_configured, got %+v", c.Status())
+	}
+	if err = c.Connect("adlm_test", "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, c, "login_rejected")
+	if err = c.Connect("adlm_test", "fixture-password"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, c, "connected")
+	if c.Status().Username != "adlm_test" || c.Status().Port == 0 {
+		t.Fatalf("connected status: %+v", c.Status())
+	}
+	c.Disconnect()
+	waitState(t, c, "not_configured")
+	if c.Status().Username != "" || c.Status().Port != 0 {
+		t.Fatalf("disconnected status: %+v", c.Status())
+	}
+}
+
 func TestLoginRejected(t *testing.T) {
 	server := newServer(t, false)
 	c, err := New(context.Background(), Options{Server: server.Addr().String(), Username: "adlm_test", Password: "wrong", AllowPrivate: true}, Hooks{})

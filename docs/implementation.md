@@ -4,7 +4,7 @@ This first release covers the Go daemon, embedded Svelte UI, REST and SSE, scope
 
 | Area | Behavior in this release |
 | --- | --- |
-| Soulseek | IPv4 server sessions with reconnect, direct and mediated peer connections, public search replies and share browsing, a bounded upload queue, downloads with resume offsets, and distributed participation as a leaf. Obfuscated peer connections, child relaying, and private shares are outside this implementation. |
+| Soulseek | IPv4 server sessions with reconnect, direct and mediated peer connections, public search replies and share browsing, a bounded upload queue, downloads with resume offsets, and distributed participation as a leaf. The operator can save the account and connect from Settings. Obfuscated peer connections, child relaying, and private shares are outside this implementation. |
 | Downloads | Jobs contain up to 100 selected files from one peer and a configured destination. Interrupted files resume with the same peer, remote path, and expected size. The daemon never replaces an existing destination file. |
 | Search and shares | Result views are bounded and page by stable revisions. The UI groups matching tracks and albums in the fetched pages using folder context and, for tracks, reported duration. Share indexes are rebuilt in memory on startup and rescan. |
 | Chat | Private-message send and receive, local history and unread counts, and simulated replies in demo mode. |

@@ -319,6 +319,48 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/soulseek:
+    get:
+      operationId: getSoulseekSettings
+      summary: Read the Soulseek account and connection state
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: connectSoulseek
+      summary: Save the Soulseek account and connect
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+                password: { type: string, writeOnly: true, description: Omit to reuse the saved password for the same username. }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: disconnectSoulseek
+      summary: Disconnect Soulseek and clear the saved account
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Disconnected
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/settings/traffic:
     get:
       operationId: getTrafficSettings
@@ -346,6 +388,24 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/StorageSettings' }
         default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setStorageFolders
+      summary: Set the completed and incomplete download folders
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [download_folder, incomplete_folder]
+              properties:
+                download_folder: { type: string, description: Absolute path to the completed-download directory. Created when missing. }
+                incomplete_folder: { type: string, description: Absolute path to the incomplete-download directory. Created when missing. }
+      responses:
+        '200': { $ref: '#/components/responses/StorageSettings' }
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/settings/download-folder:
     put:
       operationId: setDownloadFolder
@@ -360,7 +420,25 @@ paths:
               type: object
               required: [download_folder]
               properties:
-                download_folder: { type: string, description: Absolute path to an existing server directory }
+                download_folder: { type: string, description: Absolute path to the completed-download directory. Created when missing. }
+      responses:
+        '200': { $ref: '#/components/responses/StorageSettings' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/settings/incomplete-folder:
+    put:
+      operationId: setIncompleteFolder
+      summary: Set the folder used for partial download files
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [incomplete_folder]
+              properties:
+                incomplete_folder: { type: string, description: Absolute path to the incomplete-download directory. Created when missing. }
       responses:
         '200': { $ref: '#/components/responses/StorageSettings' }
         default: { $ref: '#/components/responses/Error' }

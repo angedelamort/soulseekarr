@@ -86,9 +86,9 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 	case "demo":
 		add("soulseek_session", "not_configured", "demo", "Demo files are served locally.")
 	case "not_configured":
-		add("soulseek_session", "not_configured", "missing_credentials", "Configure a Soulseek username and password.").Action = "Set soulseek.username and soulseek.password in the configuration, then restart."
+		add("soulseek_session", "not_configured", "missing_credentials", "Configure a Soulseek username and password.").Action = "Open Settings → General and connect the Soulseek account."
 	case "login_rejected":
-		add("soulseek_session", "failed", "login_rejected", "Soulseek rejected the sign-in.").Action = "Check the configured Soulseek credentials."
+		add("soulseek_session", "failed", "login_rejected", "Soulseek rejected the sign-in.").Action = "Check the Soulseek username and password in Settings → General."
 	default:
 		add("soulseek_session", "warning", ss.State, "Soulseek is currently offline.").Success = ss.LastSuccess
 	}
@@ -101,7 +101,7 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 	}
 	add("peer_reachability", "unknown", "unverified", "External peer reachability has not been measured.").Checked = nil
 	if probe {
-		for _, role := range []struct{ name, path string }{{"database_storage", filepath.Dir(s.app.Config.Storage.Database)}, {"download_storage", o.downloadFolder}, {"partial_storage", s.app.Config.Transfers.IncompleteDir}} {
+		for _, role := range []struct{ name, path string }{{"database_storage", filepath.Dir(s.app.Config.Storage.Database)}, {"download_storage", o.downloadFolder}, {"partial_storage", s.app.IncompleteFolder()}} {
 			f, err := os.CreateTemp(role.path, ".soulseekarr-check-*")
 			if err != nil {
 				add(role.name, "failed", "permission_denied", "The configured folder could not be written.").Action = "Check the mount and service account permissions."

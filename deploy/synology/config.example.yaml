@@ -8,6 +8,7 @@ http:
   admin_password: ""
 
 soulseek:
+  # Optional startup fallback. Prefer Settings → General → Connect.
   username: ""
   password: ""
   listen_port: 50300

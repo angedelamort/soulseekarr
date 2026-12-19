@@ -7,6 +7,7 @@ http:
   admin_password: ""
 
 soulseek:
+  # Optional startup fallback. Prefer Settings → General → Connect.
   username: ""
   password: ""
   address: server.slsknet.org:2242

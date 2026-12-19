@@ -65,7 +65,8 @@ func run(cfgFile, listen string, demo bool) error {
 	if demo {
 		a.Start(engine.Demo{Ctx: ctx, Hooks: a.Hooks()})
 	} else {
-		c, err := engine.New(ctx, engine.Options{Server: cfg.Soulseek.Address, Username: cfg.Soulseek.Username, Password: cfg.Soulseek.Password,
+		username, password := a.SoulseekCredentials()
+		c, err := engine.New(ctx, engine.Options{Server: cfg.Soulseek.Address, Username: username, Password: password,
 			Port: cfg.Soulseek.ListenPort, UploadSlots: cfg.Transfers.UploadSlots, AllowPrivate: cfg.Soulseek.AllowPrivatePeers}, a.Hooks())
 		if err != nil {
 			return err

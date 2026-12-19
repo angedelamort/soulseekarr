@@ -10,7 +10,7 @@ Open directly to Search when browser sign-in is disabled. Otherwise show the use
 | **Browse** | Navigate peer shares, queue single files or a selection, and reopen favorite peers saved in this browser. Share requests continue when another section is open. |
 | **Transfers** | Downloads in Active, Queued, Completed, and Needs attention. Select a job to inspect files and controls. |
 | **Shares** | Configured roots, visibility, indexed files, last scan, rescan, and uploads. |
-| **Settings** | Connection and port status, configured limits, destination profiles, and diagnostics. **Access** manages browser sign-in and API keys. **Integrations → Lidarr** manages the optional connection and import defaults. |
+| **Settings** | Soulseek account, connection and port status, configured limits, destination profiles, and diagnostics. **Access** manages browser sign-in and API keys. **Integrations → Lidarr** manages the optional connection and import defaults. |
 
 The app shell has a single Soulseek connection indicator. If live updates between the browser and daemon also drop, show a separate “Reconnecting to app” notice with the last known screen still visible. This gives the operator a way to distinguish a local connection problem from a Soulseek outage.
 
@@ -83,7 +83,7 @@ Use an in-app notification inbox for jobs that first need attention, such as a f
 
 ## Shares and setup
 
-- Show a first-run checklist only while something blocks core use. Missing Soulseek credentials lead to connection setup. Missing destination configuration leaves search available and links from the disabled Queue action to the deployment setting. Share setup is discoverable under Shares.
+- Show a first-run checklist only while something blocks core use. Missing Soulseek credentials lead to **Settings → General**, where the operator enters the username and password and clicks **Connect**. Missing destination configuration leaves search available and links from the disabled Queue action to the deployment setting. Share setup is discoverable under Shares.
 - Add **Check setup** in Settings. Check Soulseek connection, whether the app can write to its data and download paths, read the configured share, and how much space the download volume has. Show the peer listener state, with external reachability shown as unknown until verified. Keep optional Lidarr path checks in its integration panel.
 - Show low-space jobs in **Needs attention** with the affected volume. For canceled jobs, let the operator review the app-owned partial files and their sizes before choosing **Discard partial files**.
 - For each share root, show its visibility, scan state, last successful scan, file count, and a preview of what peers can see. For an empty setup, say “No folders shared” and show how to add a root. If a scan fails, identify the affected root and allow rescan after the operator fixes it.

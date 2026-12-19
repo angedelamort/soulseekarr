@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte'
   import TrafficSettings from './TrafficSettings.svelte'
   import { api, bytes, title } from './model'
-  import type { Status, Snapshot, Access, Key, StorageSettings } from './model'
+  import type { Status, Snapshot, Access, Key, StorageSettings, SoulseekSettings } from './model'
 
   let { page, status, notify, showError, onAccess }: {page: string; status?: Status; notify: (text: string) => void; showError: (e: unknown) => void; onAccess: () => void} = $props()
   const tabs = [
@@ -19,7 +19,12 @@
   type Lidarr = { url: string; key_saved: boolean; version?: string }
   let diagnostics = $state<Snapshot>()
   let storage = $state<StorageSettings>()
+  let soulseek = $state<SoulseekSettings>()
+  let soulseekUser = $state('')
+  let soulseekPassword = $state('')
+  let connectingSoulseek = $state(false)
   let downloadFolder = $state('')
+  let incompleteFolder = $state('')
   let savingFolder = $state(false)
   let checking = $state(false)
   let access = $state<Access>()
@@ -68,7 +73,8 @@
   async function load() {
     try {
       await Promise.all([
-        api<StorageSettings>('/settings/storage').then(value => { storage = value; downloadFolder = value.download_folder }),
+        api<StorageSettings>('/settings/storage').then(value => { storage = value; downloadFolder = value.download_folder; incompleteFolder = value.incomplete_folder }),
+        api<SoulseekSettings>('/settings/soulseek').then(setSoulseek),
         api<Access>('/access').then(value => { access = value; requireLogin = value.required; operator = value.username }),
         api<Key[]>('/api-keys').then(value => { keys = value }),
         api<Lidarr & { bridge?: Bridge }>('/integrations/lidarr').then(value => {
@@ -81,13 +87,52 @@
   }
   onMount(() => { void load() })
   async function refreshChecks() { diagnostics = await api<Snapshot>('/diagnostics') }
+  function setSoulseek(value: SoulseekSettings) {
+    soulseek = value
+    soulseekUser = value.username
+    soulseekPassword = ''
+  }
+  let soulseekState = $derived(soulseek?.state || status?.session.state || '')
+  let soulseekDemo = $derived(status?.session.state === 'demo' || soulseek?.state === 'demo')
+  $effect(() => {
+    const state = status?.session.state
+    if (!state || !soulseek || connectingSoulseek || soulseekDemo || state === soulseek.state) return
+    void api<SoulseekSettings>('/settings/soulseek').then(value => { soulseek = value }).catch(() => {})
+  })
+  let canReuseSoulseekPassword = $derived(!!soulseek?.password_saved && soulseekUser.trim() === soulseek.username)
+  async function connectSoulseek() {
+    connectingSoulseek = true
+    try {
+      setSoulseek(await api<SoulseekSettings>('/settings/soulseek', 'PUT', {
+        username: soulseekUser.trim(),
+        password: soulseekPassword,
+      }))
+      notify(soulseek?.state === 'connected' ? 'Connected to Soulseek' : 'Soulseek connection saved')
+      await refreshChecks()
+    } catch (e) { showError(e) }
+    finally { connectingSoulseek = false }
+  }
+  async function disconnectSoulseek() {
+    connectingSoulseek = true
+    try {
+      await api('/settings/soulseek', 'DELETE')
+      setSoulseek({ username: '', password_saved: false, state: 'not_configured' })
+      notify('Soulseek disconnected')
+      await refreshChecks()
+    } catch (e) { showError(e) }
+    finally { connectingSoulseek = false }
+  }
   async function saveFolder() {
     savingFolder = true
     try {
-      const saved = await api<StorageSettings>('/settings/download-folder', 'PUT', { download_folder: downloadFolder.trim() })
+      const saved = await api<StorageSettings>('/settings/storage', 'PUT', {
+        download_folder: downloadFolder.trim(),
+        incomplete_folder: incompleteFolder.trim(),
+      })
       storage = saved
       downloadFolder = saved.download_folder
-      notify('Download folder saved')
+      incompleteFolder = saved.incomplete_folder
+      notify('Download folders saved')
       await refreshChecks()
     } catch (e) { showError(e) }
     finally { savingFolder = false }
@@ -212,31 +257,45 @@
         <div class="settings-field" aria-label="Soulseek connection">
           <strong>Soulseek connection</strong>
           <div class="settings-value">
-            <strong class:positive={status?.session.state === 'connected'}>{status ? connectionLabels[status.session.state] || title(status.session.state) : 'Loading connection…'}</strong>
-            {#if status?.session.state === 'demo'}
+            <strong class:positive={soulseekState === 'connected'}>{soulseekState ? connectionLabels[soulseekState] || title(soulseekState) : 'Loading connection…'}</strong>
+            {#if soulseekDemo}
               <p class="muted">Search, browse, downloads and chat use local samples. Live peers and uploads need a Soulseek connection.</p>
-              <p class="muted">To go live, set <code>soulseek.username</code> and <code>soulseek.password</code> in the configuration, then restart Soulseekarr.</p>
-            {:else if status?.session.state === 'not_configured'}
-              <p class="muted">Set <code>soulseek.username</code> and <code>soulseek.password</code> in the configuration, then restart Soulseekarr.</p>
-            {:else if status?.session.username}
-              <p class="muted">{status.session.username}{status.session.port ? ' · Peer port ' + status.session.port : ''}</p>
+              <p class="muted">Start Soulseekarr without demo mode, then connect the account here.</p>
+            {:else if soulseekState === 'not_configured'}
+              <p class="muted">Enter the Soulseek username and password, then connect.</p>
+            {:else if soulseek?.username || status?.session.username}
+              <p class="muted">{soulseek?.username || status?.session.username}{(soulseek?.port || status?.session.port) ? ' · Peer port ' + (soulseek?.port || status?.session.port) : ''}</p>
             {/if}
           </div>
         </div>
+        {#if soulseek && !soulseekDemo}
+          <form class="settings-form" onsubmit={(e) => { e.preventDefault(); void connectSoulseek() }}>
+            <label class="settings-field"><span>Soulseek username</span><input bind:value={soulseekUser} autocomplete="username" maxlength="64" required disabled={connectingSoulseek} /></label>
+            <label class="settings-field"><span>Soulseek password</span><input type="password" bind:value={soulseekPassword} placeholder={canReuseSoulseekPassword ? 'Password saved' : 'Enter password'} required={!canReuseSoulseekPassword} disabled={connectingSoulseek} autocomplete="current-password" /></label>
+            <div class="settings-actions row wrap">
+              <button class="primary" disabled={connectingSoulseek || !soulseekUser.trim() || (!soulseekPassword && !canReuseSoulseekPassword)}>{connectingSoulseek ? 'Connecting…' : 'Connect'}</button>
+              {#if soulseek?.password_saved}<button type="button" disabled={connectingSoulseek} onclick={disconnectSoulseek}>Disconnect</button>{/if}
+            </div>
+          </form>
+        {/if}
         {#if storage}
           <form class="settings-form" onsubmit={(e) => { e.preventDefault(); void saveFolder() }}>
             <div class="settings-field">
               <div class="settings-value">
                 <label for="settings-download-folder">Completed downloads</label>
-                <small id="download-folder-help">{#if storage.download_env}Set by <code>{storage.download_env}</code>.{:else}Choose an existing folder on the server for new transfers.{/if}</small>
+                <small id="download-folder-help">{#if storage.download_env}Set by <code>{storage.download_env}</code>.{:else}Soulseekarr creates this folder if needed. New transfers finish here.{/if}</small>
               </div>
               <input id="settings-download-folder" aria-describedby="download-folder-help" bind:value={downloadFolder} readonly={Boolean(storage.download_env)} required />
             </div>
-            <div class="settings-field"><strong>Incomplete downloads</strong><code>{storage.incomplete_folder}</code></div>
+            <div class="settings-field">
+              <div class="settings-value">
+                <label for="settings-incomplete-folder">Incomplete downloads</label>
+                <small id="incomplete-folder-help">Soulseekarr creates this folder if needed. Partial files stay here until a transfer finishes.</small>
+              </div>
+              <input id="settings-incomplete-folder" aria-describedby="incomplete-folder-help" bind:value={incompleteFolder} required />
+            </div>
             <div class="settings-field"><strong>Shared folders</strong><div class="row wrap"><span class="muted">{storage.share_folders.length} configured</span><a class="button" href="#shares">Manage shares</a></div></div>
-            {#if !storage.download_env}
-              <div class="settings-actions"><button class="primary" disabled={savingFolder || !downloadFolder.trim() || downloadFolder.trim() === storage.download_folder}>Save download folder</button></div>
-            {/if}
+            <div class="settings-actions"><button class="primary" disabled={savingFolder || !downloadFolder.trim() || !incompleteFolder.trim() || (downloadFolder.trim() === storage.download_folder && incompleteFolder.trim() === storage.incomplete_folder)}>Save download folders</button></div>
           </form>
         {:else}
           <p class="muted">Loading folder settings…</p>

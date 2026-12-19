@@ -28,7 +28,7 @@ go run ./cmd/soulseekd --demo
 
 Open [http://127.0.0.1:8842](http://127.0.0.1:8842) and search for **Night Atlas** or **Meridian**. Demo mode uses fictional peers and generated file bytes and keeps its state under `data/demo/`. Try **Chat** with `needlecraft` for a simulated reply. Real Soulseek searches, transfers, and private chat require a live connection. After a rebuild, a normal browser reload is enough to pick up the new UI.
 
-To connect to Soulseek, copy [config.example.yaml](config.example.yaml) to `config.yaml` and set `soulseek.username` and `soulseek.password`. Keep that file private.
+To connect to Soulseek, open **Settings → General**, enter the Soulseek username and password, and click **Connect**. Soulseekarr saves the account beside the SQLite database in a private file and signs in without a restart. Existing `soulseek.username` and `soulseek.password` values in `config.yaml` still work as a startup fallback until an account is saved in the app. Keep that file private.
 
 Set `admin_username` and `admin_password` under `http` in `config.yaml` to create the first browser account. Use a password of at least 12 characters. `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` override those fields when they are set.
 
@@ -38,7 +38,7 @@ go run ./cmd/soulseekd --config config.yaml
 
 Sign in with the browser credentials you chose. Soulseekarr saves the password hash in SQLite during first-run setup. Change saved credentials under **Settings → Access**. For remote browser use, put the service behind an HTTPS reverse proxy, preserve the original Host header, and set `http.secure_cookies: true`. In **Settings → API keys**, choose **Operator** for remote configuration and other REST operations, or **Diagnostics only** for health reports and setup checks. Create those keys in the app after it is running.
 
-Set **Settings → General → Completed downloads** to an existing directory as seen by the daemon. Newly queued downloads use that folder. Set the incomplete-download directory in YAML. Add and remove folders from **Shares**. Saving shares triggers an index scan. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
+Set **Settings → General → Completed downloads** and **Incomplete downloads** to directories as seen by the daemon. Soulseekarr creates either folder if it is missing. Newly queued downloads use those folders. Add and remove folders from **Shares**. Saving shares triggers an index scan. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
 
 ## Container
 
@@ -52,7 +52,7 @@ Map three host folders into the container. Use a downloads folder that belongs t
 
 `/config` holds `config.yaml`, `state.db`, and the saved Lidarr connection. Keep that folder on local storage. `/downloads` holds incomplete and completed files on the same filesystem, because a finished download is hard-linked into the completed folder. Add more libraries with extra mounts under `/shares`.
 
-On first start the image writes `/config/config.yaml` when that file is missing. Set `soulseek.username` and `soulseek.password` there. Keep the file private. The container defaults are:
+On first start the image writes `/config/config.yaml` when that file is missing. Connect the Soulseek account under **Settings → General**. `soulseek.username` and `soulseek.password` in that file remain a startup fallback. Keep the config folder private. The container defaults are:
 
 ```yaml
 transfers:
@@ -60,7 +60,7 @@ transfers:
   completed_dir: /downloads/complete
 ```
 
-**Settings → General** shows the incomplete folder and lets you set **Completed downloads** to an existing container path such as `/downloads/complete`. Change the incomplete path in YAML and restart. Add `/shares/music` under **Shares**, using the path inside the container. Saving shares triggers an index scan. Keep completed downloads out of Shares.
+**Settings → General** lets you set **Completed downloads** and **Incomplete downloads** to container paths such as `/downloads/complete` and `/downloads/.incomplete`. Soulseekarr creates either folder if it is missing. Both folders must stay on the same filesystem so a finished download can be hard-linked into the completed folder. Add `/shares/music` under **Shares**, using the path inside the container. Saving shares triggers an index scan. Keep completed downloads out of Shares.
 
 Set `PUID` and `PGID` to the numeric IDs of the NAS account that owns the mounted folders. On the NAS, `id` prints `uid=` and `gid=`. The defaults are `1000`. The entrypoint takes ownership of `/config` and `/downloads`, then runs the daemon as that account. Publish TCP `8842` for the web UI and TCP `50300` for Soulseek peers.
 
@@ -95,7 +95,7 @@ Albums queued in Soulseekarr finish in the completed-download folder. Import tho
 
 ## REST, SSE, and MCP
 
-Use an operator bearer key from a script or a browser session with its CSRF token. `/healthz` reports process liveness. `/readyz` reports local database readiness so the UI stays usable during a Soulseek outage. REST supports async search, browse, diagnostics, and transfer creation. Search pages use cursors tied to the query filters, sort, and result revision. The SSE stream supplies updates and a reset event if replay has expired. [REST contract](api/openapi.yaml) · [Diagnostics contract](api/diagnostics.openapi.yaml)
+Use an operator bearer key from a script or a browser session with its CSRF token. `/healthz` reports process liveness. `/readyz` reports local database readiness so the UI stays usable during a Soulseek outage. REST supports async search, browse, diagnostics, Soulseek account connection, and transfer creation. Search pages use cursors tied to the query filters, sort, and result revision. The SSE stream supplies updates and a reset event if replay has expired. [REST contract](api/openapi.yaml) · [Diagnostics contract](api/diagnostics.openapi.yaml)
 
 To use MCP, set `mcp.enabled: true` in YAML and restart. Create an MCP key in **Settings → API keys**. Connect the client to `http://127.0.0.1:8842/mcp` using Streamable HTTP and `Authorization: Bearer <key>`. Read keys can inspect results, transfers, and status. To enable tools that start searches, browse or queue files, set `mcp.allow_mutations: true` and use an MCP read-and-write key. Queue tools take explicit result IDs and a destination profile.
 

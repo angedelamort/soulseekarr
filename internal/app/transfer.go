@@ -37,27 +37,29 @@ type QueueRequest struct {
 	Destination string   `json:"destination_profile"`
 }
 type Job struct {
-	ID            string     `json:"id"`
-	Title         string     `json:"title"`
-	Peer          string     `json:"peer"`
-	Destination   string     `json:"destination_profile"`
-	Status        string     `json:"status"`
-	Created       time.Time  `json:"created_at"`
-	Updated       time.Time  `json:"updated_at"`
-	NextRetry     *time.Time `json:"next_retry_at,omitempty"`
-	QueuePosition *uint32    `json:"queue_position,omitempty"`
-	Directory     string     `json:"directory"`
-	Error         string     `json:"error,omitempty"`
-	Files         []JobFile  `json:"files"`
-	DownloadRoot  string     `json:"-"`
-	Lidarr        bool       `json:"-"`
-	LidarrHidden  bool       `json:"-"`
+	ID             string     `json:"id"`
+	Title          string     `json:"title"`
+	Peer           string     `json:"peer"`
+	Destination    string     `json:"destination_profile"`
+	Status         string     `json:"status"`
+	Created        time.Time  `json:"created_at"`
+	Updated        time.Time  `json:"updated_at"`
+	NextRetry      *time.Time `json:"next_retry_at,omitempty"`
+	QueuePosition  *uint32    `json:"queue_position,omitempty"`
+	Directory      string     `json:"directory"`
+	Error          string     `json:"error,omitempty"`
+	Files          []JobFile  `json:"files"`
+	DownloadRoot   string     `json:"-"`
+	IncompleteRoot string     `json:"-"`
+	Lidarr         bool       `json:"-"`
+	LidarrHidden   bool       `json:"-"`
 }
 type storedJob struct {
 	Job
-	DownloadRoot string `json:"download_root,omitempty"`
-	Lidarr       bool   `json:"lidarr,omitempty"`
-	LidarrHidden bool   `json:"lidarr_hidden,omitempty"`
+	DownloadRoot   string `json:"download_root,omitempty"`
+	IncompleteRoot string `json:"incomplete_root,omitempty"`
+	Lidarr         bool   `json:"lidarr,omitempty"`
+	LidarrHidden   bool   `json:"lidarr_hidden,omitempty"`
 }
 type JobFile struct {
 	Result
@@ -87,12 +89,21 @@ func (s *Service) loadJobs() error {
 		}
 		j := data.Job
 		j.DownloadRoot = data.DownloadRoot
+		j.IncompleteRoot = data.IncompleteRoot
 		j.Lidarr, j.LidarrHidden = data.Lidarr, data.LidarrHidden
+		legacyRoot := false
 		if j.DownloadRoot == "" {
 			j.DownloadRoot, err = filepath.Abs(s.Config.Transfers.CompletedDir)
 			if err != nil {
 				return err
 			}
+			legacyRoot = true
+		}
+		if j.IncompleteRoot == "" {
+			j.IncompleteRoot = s.incompleteFolder
+			legacyRoot = true
+		}
+		if legacyRoot {
 			legacy = append(legacy, &j)
 		}
 		if active(j.Status) {
@@ -138,7 +149,7 @@ func active(state string) bool {
 }
 func cloneJob(j *Job) Job { x := *j; x.Files = append([]JobFile(nil), j.Files...); return x }
 func encodeJob(j *Job) ([]byte, error) {
-	return json.Marshal(storedJob{Job: *j, DownloadRoot: j.DownloadRoot, Lidarr: j.Lidarr, LidarrHidden: j.LidarrHidden})
+	return json.Marshal(storedJob{Job: *j, DownloadRoot: j.DownloadRoot, IncompleteRoot: j.IncompleteRoot, Lidarr: j.Lidarr, LidarrHidden: j.LidarrHidden})
 }
 func (s *Service) save(j *Job) error {
 	b, err := encodeJob(j)
@@ -214,7 +225,7 @@ func (s *Service) queueSelection(destination, subdir, key, hash string, resolve 
 	}
 	now := time.Now().UTC()
 	j := Job{ID: ID(), Title: results[0].Name, Peer: results[0].Peer, Status: "queued", Destination: destination,
-		Created: now, Updated: now, DownloadRoot: s.downloadFolder, Lidarr: selection.lidarr}
+		Created: now, Updated: now, DownloadRoot: s.downloadFolder, IncompleteRoot: s.incompleteFolder, Lidarr: selection.lidarr}
 	if selection.title != "" {
 		j.Title = selection.title
 	} else if len(results) > 1 {
@@ -437,7 +448,7 @@ func (s *Service) Discard(id string) (Job, error) {
 	if j.Status != "canceled" || s.running[id] != nil {
 		return Job{}, ErrConflict
 	}
-	root, err := os.OpenRoot(s.Config.Transfers.IncompleteDir)
+	root, err := os.OpenRoot(jobIncompleteRoot(j, s.incompleteFolder))
 	if err != nil {
 		return Job{}, errStorage
 	}
@@ -587,7 +598,7 @@ func (s *Service) runJob(ctx context.Context, id string) {
 			}) {
 				return
 			}
-			if root, e := os.OpenRoot(s.Config.Transfers.IncompleteDir); e == nil {
+			if root, e := os.OpenRoot(jobIncompleteRoot(&j, s.IncompleteFolder())); e == nil {
 				_ = root.Remove(partName(id, index))
 				root.Close()
 			}
@@ -631,9 +642,16 @@ func (s *Service) runJob(ctx context.Context, id string) {
 }
 func partName(id string, index int) string { return fmt.Sprintf("%s-%03d.part", id, index) }
 
+func jobIncompleteRoot(j *Job, fallback string) string {
+	if j != nil && j.IncompleteRoot != "" {
+		return j.IncompleteRoot
+	}
+	return fallback
+}
+
 func (s *Service) getFile(ctx context.Context, j Job, i int) error {
 	f := j.Files[i]
-	incomplete := s.Config.Transfers.IncompleteDir
+	incomplete := jobIncompleteRoot(&j, s.IncompleteFolder())
 	completed := j.DownloadRoot
 	in, err := os.OpenRoot(incomplete)
 	if err != nil {

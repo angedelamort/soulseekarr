@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,6 +122,12 @@ type Client struct {
 	socketMu       sync.Mutex
 	sockets        int
 	maxConnections int
+	connectMu      sync.Mutex
+	started        bool
+	accepting      bool
+	acceptDone     chan struct{}
+	sessionCancel  context.CancelFunc
+	sessionWG      sync.WaitGroup
 }
 
 type wire struct {
@@ -156,33 +163,144 @@ func New(ctx context.Context, o Options, h Hooks) (*Client, error) {
 		uploadReplies: make(map[transferToken]chan bool), activeUploads: make(map[upload]context.CancelFunc),
 		uploadSlots: o.UploadSlots, uploadsAllowed: true, maxConnections: 64,
 	}
-	if o.Username == "" || o.Password == "" {
-		return c, nil
+	if o.Username != "" && o.Password != "" {
+		c.listen()
 	}
-	l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", o.Port))
-	if err != nil {
-		c.status.State, c.status.Listener = "connecting", "failed"
-		return c, nil
-	}
-	c.listener = l
-	c.status.Port = l.Addr().(*net.TCPAddr).Port
-	c.status.State = "connecting"
-	c.status.Listener = "listening"
 	return c, nil
 }
-func (c *Client) Start() {
+func (c *Client) listen() {
 	if c.listener != nil {
-		c.launch(c.accept)
+		return
 	}
-	if c.opts.Username != "" && c.opts.Password != "" {
-		c.launch(c.run)
+	l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", c.opts.Port))
+	if err != nil {
+		c.mu.Lock()
+		c.status.State, c.status.Listener, c.status.Port = "connecting", "failed", 0
+		c.mu.Unlock()
+		return
 	}
+	c.listener = l
+	c.mu.Lock()
+	c.status.Port = l.Addr().(*net.TCPAddr).Port
+	c.status.Listener = "listening"
+	if c.status.State == "not_configured" {
+		c.status.State = "connecting"
+	}
+	c.mu.Unlock()
+}
+func (c *Client) startAccept() {
+	if c.listener == nil || c.accepting {
+		return
+	}
+	done := make(chan struct{})
+	c.accepting, c.acceptDone = true, done
+	c.launch(func() {
+		defer close(done)
+		c.accept()
+	})
+}
+func (c *Client) startSession() {
+	c.mu.Lock()
+	user, pass := c.opts.Username, c.opts.Password
+	c.mu.Unlock()
+	if user == "" || pass == "" {
+		c.state("not_configured", nil)
+		return
+	}
+	c.listen()
+	c.startAccept()
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.sessionCancel = cancel
+	c.sessionWG.Add(1)
+	go func() {
+		defer c.sessionWG.Done()
+		c.run(ctx)
+	}()
+}
+func (c *Client) stopSession() {
+	if c.sessionCancel != nil {
+		c.sessionCancel()
+		c.sessionCancel = nil
+	}
+	c.mu.Lock()
+	server := c.server
+	c.server = nil
+	peers := make([]*peer, 0, len(c.peers))
+	for _, p := range c.peers {
+		peers = append(peers, p)
+	}
+	c.mu.Unlock()
+	if server != nil {
+		server.Close()
+	}
+	for _, p := range peers {
+		p.Close()
+	}
+	c.sessionWG.Wait()
+}
+func (c *Client) closeListener() {
+	if c.listener != nil {
+		_ = c.listener.Close()
+		c.listener = nil
+	}
+	done := c.acceptDone
+	c.accepting, c.acceptDone = false, nil
+	if done != nil {
+		<-done
+	}
+	c.mu.Lock()
+	c.status.Port, c.status.Listener = 0, "disabled"
+	c.mu.Unlock()
+}
+func (c *Client) Start() {
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+	if c.started {
+		return
+	}
+	c.started = true
+	c.startSession()
+}
+func (c *Client) Connect(username, password string) error {
+	username = strings.TrimSpace(username)
+	if username == "" || password == "" || len(username) > 64 || len(password) > 4096 {
+		return errors.New("invalid Soulseek listener or credential configuration")
+	}
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+	if c.ctx.Err() != nil {
+		return ErrOffline
+	}
+	c.stopSession()
+	c.closeListener()
+	c.mu.Lock()
+	c.opts.Username, c.opts.Password = username, password
+	c.status.Username = username
+	c.mu.Unlock()
+	if c.started {
+		c.startSession()
+	} else {
+		c.listen()
+	}
+	return nil
+}
+func (c *Client) Disconnect() {
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+	c.stopSession()
+	c.closeListener()
+	c.mu.Lock()
+	c.opts.Username, c.opts.Password = "", ""
+	c.status.Username = ""
+	c.mu.Unlock()
+	c.state("not_configured", nil)
 }
 func (c *Client) Close() {
+	c.connectMu.Lock()
 	c.cancel()
-	if c.listener != nil {
-		c.listener.Close()
-	}
+	c.stopSession()
+	c.closeListener()
+	c.connectMu.Unlock()
 	c.wg.Wait()
 }
 func (c *Client) launch(fn func()) { c.wg.Add(1); go func() { defer c.wg.Done(); fn() }() }
@@ -202,11 +320,14 @@ func (c *Client) state(state string, s *wire) {
 	c.mu.Unlock()
 	c.changed()
 }
-func (c *Client) run() {
+func (c *Client) run(ctx context.Context) {
 	delay := time.Second
-	for c.ctx.Err() == nil {
+	for ctx.Err() == nil {
 		c.state("connecting", nil)
-		state := c.session()
+		state := c.session(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		c.state(state, nil)
 		if state == "login_rejected" || state == "signed_in_elsewhere" {
 			delay = time.Minute
@@ -215,7 +336,7 @@ func (c *Client) run() {
 			delay = time.Second
 		}
 		select {
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(delay):
 		}
@@ -225,22 +346,25 @@ func (c *Client) run() {
 func dial(ctx context.Context, addr string) (net.Conn, error) {
 	return (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 45 * time.Second}).DialContext(ctx, "tcp4", addr)
 }
-func (c *Client) session() string {
-	conn, err := dial(c.ctx, c.opts.Server)
+func (c *Client) session(ctx context.Context) string {
+	c.mu.Lock()
+	server, username, password := c.opts.Server, c.opts.Username, c.opts.Password
+	c.mu.Unlock()
+	conn, err := dial(ctx, server)
 	if err != nil {
 		return "offline"
 	}
 	defer conn.Close()
-	ctx, cancel := context.WithCancel(c.ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	s := &wire{Conn: conn}
 	var login protocol.Encoder
-	login.String(c.opts.Username)
-	login.String(c.opts.Password)
+	login.String(username)
+	login.String(password)
 	login.U32(177)
-	digest := md5.Sum([]byte(c.opts.Username + c.opts.Password))
+	digest := md5.Sum([]byte(username + password))
 	login.String(hex.EncodeToString(digest[:]))
 	login.U32(1)
 	if s.send(false, 1, login) != nil {
@@ -263,7 +387,7 @@ func (c *Client) session() string {
 	if s.send(false, 28, []byte{2, 0, 0, 0}) != nil {
 		return "offline"
 	}
-	c.reportBranch(s, c.opts.Username, 0, true)
+	c.reportBranch(s, username, 0, true)
 	c.state("connected", s)
 	c.mu.Lock()
 	folders, files := c.folders, c.files
