@@ -10,8 +10,9 @@ fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mkdir -p dist
 
-versioned_image="soulseekarr:$tag"
-latest_image="soulseekarr:latest"
+name="angedelamort/soulseekarr"
+versioned_image="${name}:${tag}"
+latest_image="${name}:latest"
 archives=()
 
 for arch in amd64 arm64; do

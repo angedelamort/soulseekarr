@@ -1,6 +1,6 @@
 services:
   soulseekarr:
-    image: soulseekarr:${SOULSEEKARR_IMAGE_TAG:-latest}
+    image: angedelamort/soulseekarr:${SOULSEEKARR_IMAGE_TAG:-latest}
     pull_policy: never
     user: "${SOULSEEKARR_UID:-1000}:${SOULSEEKARR_GID:-1000}"
     init: true
