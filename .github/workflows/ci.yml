@@ -43,6 +43,19 @@ jobs:
         run: |
           docker build -t soulseekarr:ci .
           docker run --rm soulseekarr:ci --version
+          mkdir -p "$RUNNER_TEMP/soulseekarr-config" "$RUNNER_TEMP/soulseekarr-downloads"
+          sudo chown 1026:1026 "$RUNNER_TEMP/soulseekarr-config" "$RUNNER_TEMP/soulseekarr-downloads"
+          docker run -d --name soulseekarr-puid -e PUID=1026 -e PGID=1026 \
+            -v "$RUNNER_TEMP/soulseekarr-config:/config" \
+            -v "$RUNNER_TEMP/soulseekarr-downloads:/downloads" \
+            soulseekarr:ci
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -f "$RUNNER_TEMP/soulseekarr-config/config.yaml" ] && break
+            sleep 1
+          done
+          docker rm -f soulseekarr-puid
+          test -f "$RUNNER_TEMP/soulseekarr-config/config.yaml"
+          test "$(stat -c %u "$RUNNER_TEMP/soulseekarr-config/config.yaml")" = 1026
           cid=$(docker run -d --rm -p 127.0.0.1::8842 soulseekarr:ci --demo --listen 0.0.0.0:8842)
           trap 'docker stop "$cid"' EXIT
           port=$(docker port "$cid" 8842/tcp | cut -d: -f2)

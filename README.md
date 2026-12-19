@@ -40,9 +40,42 @@ Sign in with the browser credentials you chose. Soulseekarr saves the password h
 
 Set **Settings → General → Completed downloads** to an existing directory as seen by the daemon. Newly queued downloads use that folder. Set the incomplete-download directory in YAML. Add and remove folders from **Shares**. Saving shares triggers an index scan. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
 
-A container keeps its configuration, database, and saved Lidarr connection under `/config`, downloads under `/downloads`, and library mounts under `/shares`. Add each share in the app using the path inside the container. Mount more than one library by adding volume lines under `/shares`. `SOULSEEKARR_DOWNLOAD_DIR` and `SOULSEEKARR_SHARE_ROOTS` still override the saved folders when set. `SOULSEEKARR_PEER_PORT` overrides `soulseek.listen_port`.
+## Container
 
-For Synology, see the [Container Manager setup and release workflow](deploy/synology/README.md). Keep SQLite on local storage and keep the incomplete and complete download directories on the same filesystem. Downloads use an atomic hard link into the completed directory and clean up the partial after the new state is durable. Keep those directories under the daemon account's control. Canceled jobs retain partial data until you discard it explicitly.
+Map three host folders into the container. Use a downloads folder that belongs to Soulseekarr, separate from another client's queue.
+
+| Host folder | Container path | Access |
+| --- | --- | --- |
+| Configuration | `/config` | Read/Write |
+| Downloads | `/downloads` | Read/Write |
+| Library | `/shares` or `/shares/music` | Read-Only |
+
+`/config` holds `config.yaml`, `state.db`, and the saved Lidarr connection. Keep that folder on local storage. `/downloads` holds incomplete and completed files on the same filesystem, because a finished download is hard-linked into the completed folder. Add more libraries with extra mounts under `/shares`.
+
+On first start the image writes `/config/config.yaml` when that file is missing. Set `soulseek.username` and `soulseek.password` there. Keep the file private. The container defaults are:
+
+```yaml
+transfers:
+  incomplete_dir: /downloads/.incomplete
+  completed_dir: /downloads/complete
+```
+
+**Settings → General** shows the incomplete folder and lets you set **Completed downloads** to an existing container path such as `/downloads/complete`. Change the incomplete path in YAML and restart. Add `/shares/music` under **Shares**, using the path inside the container. Saving shares triggers an index scan. Keep completed downloads out of Shares.
+
+Set `PUID` and `PGID` to the numeric IDs of the NAS account that owns the mounted folders. On the NAS, `id` prints `uid=` and `gid=`. The defaults are `1000`. The entrypoint takes ownership of `/config` and `/downloads`, then runs the daemon as that account. Publish TCP `8842` for the web UI and TCP `50300` for Soulseek peers.
+
+| Variable | Use |
+| --- | --- |
+| `PUID` and `PGID` | NAS user and group IDs for `/config` and `/downloads`. |
+| `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` | First browser account when those YAML fields are empty. Set both, or neither. |
+| `SOULSEEKARR_PEER_PORT` | Listen port when it differs from `50300`. Match the published peer port. |
+| `TZ` | Optional container clock, such as `America/Toronto`. **Settings → Schedule** can also use an IANA time zone. |
+| `SOULSEEKARR_DOWNLOAD_DIR` | Overrides the completed-download folder. |
+| `SOULSEEKARR_SHARE_ROOTS` | JSON array that overrides share folders. |
+
+Leave the last two unset to manage folders in the app. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
+
+For Synology image import and Compose, see the [Container Manager setup and release workflow](deploy/synology/README.md). Keep the incomplete and completed directories under the daemon account's control. Canceled jobs retain partial data until you discard it explicitly.
 
 ## Bandwidth and weekly schedule
 
