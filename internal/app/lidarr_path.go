@@ -20,7 +20,7 @@ const (
 	lidarrYearTag          = `(?:\[` + lidarrYearToken + `\]|\(` + lidarrYearToken + `\))`
 	lidarrFormatWord       = `(?:flac|mp3|lossless|hi[ -]?res|web|cd|cue|log|v[0-2]|320(?:[ -]?kbps)?|(?:16|24|32)(?:[ -]?bit)?|(?:44(?:\.1)?|48|88(?:\.2)?|96|176(?:\.4)?|192)(?:[ -]?khz)?)`
 	lidarrFormatWords      = lidarrFormatWord + `(?:[ ,._+\-]+` + lidarrFormatWord + `)*`
-	lidarrEdition          = `(?:(?:deluxe|expanded|special|limited|anniversary)(?: edition)?|(?:` + lidarrYearToken + ` )?remaster(?:ed)?(?: ` + lidarrYearToken + `)?)`
+	lidarrEdition          = `(?:(?:deluxe|expanded|special|limited|anniversary)(?: edition| version)?|(?:` + lidarrYearToken + ` )?remaster(?:ed)?(?: ` + lidarrYearToken + `)?)`
 )
 
 var (
@@ -192,7 +192,7 @@ func lidarrCleanName(name, want string) (string, int) {
 		var yearTag string
 		if tag := lidarrTagTail.FindStringSubmatch(name); next == name && tag != nil {
 			value := strings.TrimSpace(tag[1] + tag[2])
-			if lidarrEditionTag.MatchString(value) {
+			if lidarrEditionTag.MatchString(value) || strings.EqualFold(value, "album") {
 				next = strings.TrimSuffix(name, tag[0])
 			} else if lidarrYearFormat.MatchString(value) {
 				next, yearTag = strings.TrimSuffix(name, tag[0]), value

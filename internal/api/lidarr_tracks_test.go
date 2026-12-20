@@ -27,7 +27,17 @@ func (f lidarrTrackFixture) Search(token uint32, _ string) error {
 }
 
 func (f lidarrTrackFixture) Browse(_ context.Context, peer string) ([]engine.File, error) {
+	if peer == "complete" || peer == "partial" {
+		return f.listings[peer], engine.ErrBrowsePartial
+	}
 	return f.listings[peer], nil
+}
+
+func (f lidarrTrackFixture) BrowseFolder(_ context.Context, peer, folder string) ([]engine.File, error) {
+	if peer == "complete" && folder == `Music/Juniper Static/Night Atlas [2019] [FLAC 24-bit 96kHz]/FLAC` {
+		return f.listings[peer], nil
+	}
+	return nil, engine.ErrBrowseUnreachable
 }
 
 func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
@@ -41,6 +51,7 @@ func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
 	h, _ := testServerWithNetwork(t, true, func(demo engine.Demo) engine.Network {
 		return lidarrTrackFixture{Demo: demo, listings: map[string][]engine.File{
 			"complete":  files("01) Juniper Static - First Light", "Juniper Static - 02 - 99 Problems", "Juniper Static - Last Light!"),
+			"partial":   files("01 - First Light", "02 - 99 Problems", "03 - Last Light"),
 			"truncated": files("01. First Light", "02. 99 Problems"),
 			"wrong":     files("01. First Light", "02. 99 Problems", "03. First Light"),
 			"gaps":      files("01. First Light", "02. 99 Problems", "04. Meridian", "05. Sun", "08. Moon"),
@@ -102,10 +113,10 @@ func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
 	}
 	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
 	call(t, h, "PUT", "/api/v1/integrations/lidarr", lidarrConfig{URL: lidarr.URL + "/lidarr", Key: "catalog-api-key"}, 200, admin)
-	if items := readFeed(albumQuery); len(items) != 1 || lookups.Load() != 1 {
-		t.Fatalf("expected one matching folder and one catalog lookup, got %v and %d lookups", items, lookups.Load())
+	if items := readFeed(albumQuery); len(items) != 2 || lookups.Load() != 1 {
+		t.Fatalf("expected two complete albums and one catalog lookup, got %v and %d lookups", items, lookups.Load())
 	}
-	if items := readFeed("t=search&q=Juniper+Static+Night+Atlas"); len(items) != 1 {
+	if items := readFeed("t=search&q=Juniper+Static+Night+Atlas"); len(items) != 2 {
 		t.Fatalf("the text search should also use the catalog, got %v", items)
 	}
 	unavailable.Store(true)

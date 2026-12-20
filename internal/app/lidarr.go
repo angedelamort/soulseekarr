@@ -26,6 +26,9 @@ const (
 	LidarrDirectory    = "lidarr"
 	lidarrReleaseTTL   = 24 * time.Hour
 	lidarrReleaseLimit = 512
+	lidarrPeerLimit    = 8
+	lidarrFolderLimit  = 24
+	lidarrBrowseLimit  = 4
 )
 
 type LidarrQuery struct {
@@ -110,6 +113,7 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery, lookupT
 	defer stop()
 	var wg sync.WaitGroup
 	trackLists := make(map[LidarrAlbum][]LidarrTrack)
+	listings := make([]lidarrListing, len(folders))
 	if lookupTracks != nil && len(folders) > 0 {
 		wg.Go(func() {
 			lookupCtx, cancel := context.WithTimeout(browseCtx, 4*time.Second)
@@ -124,9 +128,21 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery, lookupT
 			}
 		})
 	}
-	for peer, listing := range peers {
+	// Ask for the actual album directories first. A peer's full share list can
+	// exceed the protocol file limit even when the requested album is complete.
+	jobs := make(chan lidarrPeerFolders, len(peers))
+	for _, peer := range peers {
+		jobs <- peer
+	}
+	close(jobs)
+	for range min(lidarrBrowseLimit, len(peers)) {
 		wg.Go(func() {
-			listing.files, listing.err = s.Network.Browse(browseCtx, peer)
+			for peer := range jobs {
+				if browseCtx.Err() != nil {
+					return
+				}
+				s.browseLidarrFolders(browseCtx, peer, folders, listings)
+			}
 		})
 	}
 	wg.Wait()
@@ -134,10 +150,13 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery, lookupT
 		return nil, err
 	}
 	snapshots := make([]lidarrSnapshot, 0, len(folders))
-	for _, folder := range folders {
-		listing := peers[folder.peer]
-		if listing.err == nil {
-			if snapshot, ok := folder.snapshot(listing.files, trackLists[folder.album]); ok {
+	for i, folder := range folders {
+		listing := listings[i]
+		expected := trackLists[folder.album]
+		// A partial share list can still contain a complete monitored album,
+		// but only the catalog can confirm that every expected track is present.
+		if listing.err == nil || errors.Is(listing.err, engine.ErrBrowsePartial) && len(expected) > 0 {
+			if snapshot, ok := folder.snapshot(listing.files, expected); ok {
 				snapshots = append(snapshots, snapshot)
 			}
 		}
@@ -148,6 +167,12 @@ func (s *Service) FindLidarrReleases(ctx context.Context, q LidarrQuery, lookupT
 type lidarrFolder struct {
 	peer, dir string
 	album     LidarrAlbum
+	hitCount  int
+}
+
+type lidarrPeerFolders struct {
+	peer    string
+	indices []int
 }
 
 type lidarrListing struct {
@@ -157,37 +182,92 @@ type lidarrListing struct {
 
 var lidarrTrackNumber = regexp.MustCompile(`^\[?([0-9]{1,3})(?:[ ._–—-]+|[\])]\s*)`)
 
-func lidarrFolders(q LidarrQuery, hits []Result) ([]lidarrFolder, map[string]*lidarrListing) {
-	peers := make(map[string]*lidarrListing)
-	var folders []lidarrFolder
-	seen := make(map[string]bool)
+func lidarrFolders(q LidarrQuery, hits []Result) ([]lidarrFolder, []lidarrPeerFolders) {
+	var candidates []lidarrFolder
+	seen := make(map[string]int)
 	for _, hit := range hits {
 		dir := strings.ReplaceAll(hit.Folder, "\\", "/")
 		key := hit.Peer + "\x00" + dir
-		if seen[key] || hit.Peer == "" || dir == "" {
+		if hit.Peer == "" || dir == "" {
 			continue
 		}
-		seen[key] = true
-		if peers[hit.Peer] == nil && len(peers) >= 4 {
+		if i, ok := seen[key]; ok {
+			if i >= 0 {
+				candidates[i].hitCount++
+			}
 			continue
 		}
+		seen[key] = -1
 		match, ok := matchLidarrPath(q, dir)
 		if !ok {
 			continue
-		}
-		if peers[hit.Peer] == nil {
-			peers[hit.Peer] = &lidarrListing{}
 		}
 		year := q.Year
 		if year == 0 {
 			year = match.Year
 		}
-		folders = append(folders, lidarrFolder{peer: hit.Peer, dir: dir, album: LidarrAlbum{Artist: match.Artist, Title: match.Album, Year: year}})
-		if len(folders) == 24 {
+		seen[key] = len(candidates)
+		candidates = append(candidates, lidarrFolder{peer: hit.Peer, dir: dir, album: LidarrAlbum{Artist: match.Artist, Title: match.Album, Year: year}, hitCount: 1})
+	}
+	// Search replies can be incomplete, so use the observed track count as a
+	// ranking signal only. Keep the recommended search order for equal counts.
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].hitCount > candidates[j].hitCount })
+	var folders []lidarrFolder
+	var peers []lidarrPeerFolders
+	peerIndices := make(map[string]int)
+	for _, folder := range candidates {
+		i, ok := peerIndices[folder.peer]
+		if !ok {
+			if len(peers) >= lidarrPeerLimit {
+				continue
+			}
+			i = len(peers)
+			peerIndices[folder.peer] = i
+			peers = append(peers, lidarrPeerFolders{peer: folder.peer})
+		}
+		peers[i].indices = append(peers[i].indices, len(folders))
+		folders = append(folders, folder)
+		if len(folders) == lidarrFolderLimit {
 			break
 		}
 	}
 	return folders, peers
+}
+
+func (s *Service) browseLidarrFolders(ctx context.Context, peer lidarrPeerFolders, folders []lidarrFolder, listings []lidarrListing) {
+	var full *lidarrListing
+	for _, i := range peer.indices {
+		if ctx.Err() != nil {
+			return
+		}
+		if full != nil && full.err == nil {
+			listings[i] = *full
+			continue
+		}
+		// Leave time for peers that support browsing their shares but not a
+		// targeted directory request.
+		folderCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		files, err := s.Network.BrowseFolder(folderCtx, peer.peer, folders[i].dir)
+		cancel()
+		if err == nil && lidarrListingContains(files, folders[i].dir) {
+			listings[i] = lidarrListing{files: files}
+			continue
+		}
+		if full == nil {
+			full = &lidarrListing{}
+			full.files, full.err = s.Network.Browse(ctx, peer.peer)
+		}
+		listings[i] = *full
+	}
+}
+
+func lidarrListingContains(files []engine.File, dir string) bool {
+	for _, file := range files {
+		if strings.HasPrefix(strings.ReplaceAll(file.Path, "\\", "/"), dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func LidarrName(value string) string {

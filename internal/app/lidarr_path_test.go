@@ -1,8 +1,11 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"soulseekarr/internal/engine"
 )
 
 func TestMatchLidarrPathAcceptsMessyPeerFolders(t *testing.T) {
@@ -19,6 +22,7 @@ func TestMatchLidarrPathAcceptsMessyPeerFolders(t *testing.T) {
 		`Music/Children of Bodom/Hexed [2019] [FLAC 24-bit 96kHz]`,
 		`Music/Children of Bodom/Hexed [2019 FLAC]`,
 		`Music/Children of Bodom/Hexed (Deluxe Edition)`,
+		`Music/childrenofbodom/Children of Bodom/Hexed (Deluxe Version) (Album)`,
 		`Music/Children of Bodom/Hexed - 2019 Remaster`,
 		`Music/Children of Bodom/Hexed/FLAC`,
 		`Downloads/Children of Bodom - 2019 - Hexed`,
@@ -120,5 +124,55 @@ func TestLidarrFoldersKeepMessyAlbumDirectories(t *testing.T) {
 		if !lidarrSameName(folder.album.Title, "Hexed") || folder.album.Year != 2019 || strings.Contains(folder.dir, `\`) {
 			t.Fatalf("unexpected folder: %+v", folder)
 		}
+	}
+}
+
+func TestLidarrFoldersPrioritizeCompleteSearchResults(t *testing.T) {
+	const folder = `Music/Children of Bodom/2019 Hexed`
+	var hits []Result
+	for i := range lidarrPeerLimit + 1 {
+		count := 11
+		if i == lidarrPeerLimit {
+			count = 14
+		}
+		for n := range count {
+			hits = append(hits, Result{Peer: fmt.Sprintf("peer-%d", i), Folder: folder, Name: fmt.Sprintf("%02d.mp3", n+1)})
+		}
+	}
+	folders, peers := lidarrFolders(LidarrQuery{Artist: "Children of Bodom", Album: "Hexed"}, hits)
+	if len(peers) != lidarrPeerLimit || len(folders) != lidarrPeerLimit {
+		t.Fatalf("folders=%d peers=%d", len(folders), len(peers))
+	}
+	if folders[0].hitCount != 14 || folders[0].peer != fmt.Sprintf("peer-%d", lidarrPeerLimit) || peers[0].peer != folders[0].peer {
+		t.Fatalf("complete search result was skipped or ranked too low: %+v", folders)
+	}
+}
+
+func TestLidarrSnapshotMatchesHexedFourteenTrackEdition(t *testing.T) {
+	titles := []string{
+		"This Road", "Under Grass and Clover", "Glass Houses", "Hecate’s Nightmare",
+		"Kick in a Spleen", "Platitudes and Barren Words", "Hexed", "Relapse (The Nature of My Crime)",
+		"Say Never Look Back", "Soon Departed", "Knuckleduster", "I Worship Chaos (live)",
+		"Morrigan (live)", "Knuckleduster (remix)",
+	}
+	const dir = `@@share/Music/Children Of Bodom/2019 Hexed`
+	var listing []engine.File
+	var expected []LidarrTrack
+	filenameSpelling := strings.NewReplacer("’", "'", "(live)", "(Live)", "(remix)", "(Remix)")
+	for i, title := range titles {
+		expected = append(expected, LidarrTrack{Disc: 1, Number: i + 1, Title: title})
+		name := filenameSpelling.Replace(title)
+		listing = append(listing, engine.File{Path: fmt.Sprintf(`%s\%02d - %s.mp3`, strings.ReplaceAll(dir, "/", `\`), i+1, name), Size: 16})
+	}
+	folders, _ := lidarrFolders(LidarrQuery{Artist: "Children of Bodom", Album: "Hexed"}, []Result{{Peer: "fixture", Folder: dir}})
+	if len(folders) != 1 {
+		t.Fatalf("album folder did not match: %v", folders)
+	}
+	snapshot, ok := folders[0].snapshot(listing, expected)
+	if !ok || len(snapshot.Files) != 14 || snapshot.Album != "Hexed" {
+		t.Fatalf("complete album was rejected: ok=%v files=%d", ok, len(snapshot.Files))
+	}
+	if _, ok := folders[0].snapshot(listing[:11], expected); ok {
+		t.Fatal("accepted the 11-track edition when 14 tracks were expected")
 	}
 }
