@@ -34,13 +34,13 @@ func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
 	files := func(names ...string) []engine.File {
 		var listing []engine.File
 		for _, name := range names {
-			listing = append(listing, engine.File{Path: `Music\Juniper Static\Night Atlas\` + name + ".flac", Size: 16})
+			listing = append(listing, engine.File{Path: `Music\Juniper Static\Night Atlas [2019] [FLAC 24-bit 96kHz]\FLAC\` + name + ".flac", Size: 16})
 		}
 		return listing
 	}
 	h, _ := testServerWithNetwork(t, true, func(demo engine.Demo) engine.Network {
 		return lidarrTrackFixture{Demo: demo, listings: map[string][]engine.File{
-			"complete":  files("01 - First Light", "02 - 99 Problems", "Last Light!"),
+			"complete":  files("01) Juniper Static - First Light", "Juniper Static - 02 - 99 Problems", "Juniper Static - Last Light!"),
 			"truncated": files("01. First Light", "02. 99 Problems"),
 			"wrong":     files("01. First Light", "02. 99 Problems", "03. First Light"),
 			"gaps":      files("01. First Light", "02. 99 Problems", "04. Meridian", "05. Sun", "08. Moon"),
@@ -64,7 +64,7 @@ func TestLidarrSearchChecksAlbumTracks(t *testing.T) {
 			fmt.Fprint(w, `[]`)
 		case "/lidarr/api/v1/parse":
 			lookups.Add(1)
-			if got := r.URL.Query().Get("title"); got != "Juniper Static - Night Atlas [FLAC]" {
+			if got := r.URL.Query().Get("title"); got != "Juniper Static - Night Atlas (2019) [FLAC]" {
 				t.Errorf("unexpected release title %q", got)
 			}
 			fmt.Fprint(w, `{"artist":{"artistName":"Juniper Static"},"albums":[{"id":21,"title":"Night Atlas","releases":[{"id":30,"trackCount":2,"monitored":false},{"id":31,"trackCount":3,"monitored":true}]}]}`)

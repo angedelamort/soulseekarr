@@ -155,68 +155,39 @@ type lidarrListing struct {
 	err   error
 }
 
-var lidarrFolderSuffix = regexp.MustCompile(`(?i)(?:[ ._-]+(?:flac|mp3|lossless)|\s*[\[(](?:19[0-9]{2}|20[0-9]{2}|flac|mp3|lossless)[\])])$`)
-var lidarrFolderYear = regexp.MustCompile(`^(?:19[0-9]{2}|20[0-9]{2})\s*[-_.]\s*`)
-var lidarrTrackNumber = regexp.MustCompile(`^([0-9]{1,3})[ ._-]`)
+var lidarrTrackNumber = regexp.MustCompile(`^\[?([0-9]{1,3})(?:[ ._–—-]+|[\])]\s*)`)
 
 func lidarrFolders(q LidarrQuery, hits []Result) ([]lidarrFolder, map[string]*lidarrListing) {
 	peers := make(map[string]*lidarrListing)
 	var folders []lidarrFolder
 	seen := make(map[string]bool)
 	for _, hit := range hits {
-		key := hit.Peer + "\x00" + hit.Folder
-		if seen[key] || hit.Peer == "" || hit.Folder == "" {
+		dir := strings.ReplaceAll(hit.Folder, "\\", "/")
+		key := hit.Peer + "\x00" + dir
+		if seen[key] || hit.Peer == "" || dir == "" {
 			continue
 		}
 		seen[key] = true
 		if peers[hit.Peer] == nil && len(peers) >= 4 {
 			continue
 		}
-		artist, album, ok := lidarrFolderNames(q, hit.Folder)
+		match, ok := matchLidarrPath(q, dir)
 		if !ok {
 			continue
 		}
 		if peers[hit.Peer] == nil {
 			peers[hit.Peer] = &lidarrListing{}
 		}
-		folders = append(folders, lidarrFolder{peer: hit.Peer, dir: hit.Folder, album: LidarrAlbum{Artist: artist, Title: album, Year: q.Year}})
+		year := q.Year
+		if year == 0 {
+			year = match.Year
+		}
+		folders = append(folders, lidarrFolder{peer: hit.Peer, dir: dir, album: LidarrAlbum{Artist: match.Artist, Title: match.Album, Year: year}})
 		if len(folders) == 24 {
 			break
 		}
 	}
 	return folders, peers
-}
-
-func lidarrFolderNames(q LidarrQuery, folder string) (string, string, bool) {
-	parent, title := path.Split(folder)
-	for {
-		trimmed := strings.TrimSpace(lidarrFolderSuffix.ReplaceAllString(title, ""))
-		if trimmed == title {
-			break
-		}
-		title = trimmed
-	}
-	artist, album := path.Base(strings.TrimSuffix(parent, "/")), title
-	if withoutYear := lidarrFolderYear.ReplaceAllString(title, ""); withoutYear != title {
-		album = withoutYear
-	} else if left, right, found := strings.Cut(title, " - "); found &&
-		(q.Artist == "" && q.Album == "" || LidarrName(left) == LidarrName(q.Artist) || (q.Artist == "" && LidarrName(right) == LidarrName(q.Album))) {
-		artist, album = left, right
-	}
-	artistName, albumName := LidarrName(artist), LidarrName(album)
-	if artistName == "" || albumName == "" || len(artist)+len(album) > 210 ||
-		q.Artist != "" && artistName != LidarrName(q.Artist) || q.Album != "" && albumName != LidarrName(q.Album) {
-		return "", "", false
-	}
-	if q.Artist == "" && q.Album == "" {
-		words := strings.FieldsFunc(strings.ToLower(q.Text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		for _, word := range words {
-			if !strings.Contains(artistName+" "+albumName, word) {
-				return "", "", false
-			}
-		}
-	}
-	return artist, album, true
 }
 
 func LidarrName(value string) string {
@@ -259,7 +230,7 @@ func (f lidarrFolder) snapshot(listing []engine.File, expected []LidarrTrack) (l
 		release.Size += file.Size
 		files = append(files, result)
 	}
-	if len(files) == 0 || !lidarrCompleteTracks(files, expected) {
+	if len(files) == 0 || !lidarrCompleteTracks(files, expected, f.album.Artist) {
 		return lidarrSnapshot{}, false
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
@@ -271,7 +242,7 @@ func (f lidarrFolder) snapshot(listing []engine.File, expected []LidarrTrack) (l
 	return lidarrSnapshot{LidarrRelease: release, Files: files}, true
 }
 
-func lidarrCompleteTracks(files []Result, expected []LidarrTrack) bool {
+func lidarrCompleteTracks(files []Result, expected []LidarrTrack, artist string) bool {
 	if len(expected) == 0 {
 		seen := make(map[int]bool)
 		for _, file := range files {
@@ -297,29 +268,55 @@ func lidarrCompleteTracks(files []Result, expected []LidarrTrack) bool {
 		byNumber[track.Number] = LidarrName(track.Title)
 	}
 	var unnumbered []string
+tracks:
 	for _, file := range files {
 		stem := strings.TrimSuffix(file.Name, path.Ext(file.Name))
-		if match := lidarrTrackNumber.FindStringSubmatch(stem); match != nil {
-			number, _ := strconv.Atoi(match[1])
-			if title, ok := byNumber[number]; ok && title == LidarrName(stem[len(match[0]):]) {
-				delete(byNumber, number)
-				continue
+		for _, candidate := range []string{stem, lidarrWithoutTrackArtist(stem, artist)} {
+			if match := lidarrTrackNumber.FindStringSubmatch(candidate); match != nil {
+				number, _ := strconv.Atoi(match[1])
+				name := candidate[len(match[0]):]
+				if title, ok := byNumber[number]; ok && (title == LidarrName(name) || title == LidarrName(lidarrWithoutTrackArtist(name, artist))) {
+					delete(byNumber, number)
+					continue tracks
+				}
 			}
 		}
 		// A title can itself start with a number, as in "99 Problems".
-		unnumbered = append(unnumbered, LidarrName(stem))
+		unnumbered = append(unnumbered, stem)
 	}
 	remaining := make(map[string]int)
 	for _, title := range byNumber {
 		remaining[title]++
 	}
-	for _, title := range unnumbered {
+	var prefixed []string
+	for _, stem := range unnumbered {
+		title := LidarrName(stem)
+		if remaining[title] > 0 {
+			remaining[title]--
+		} else {
+			prefixed = append(prefixed, stem)
+		}
+	}
+	for _, stem := range prefixed {
+		title := LidarrName(lidarrWithoutTrackArtist(stem, artist))
 		if remaining[title] == 0 {
 			return false
 		}
 		remaining[title]--
 	}
 	return true
+}
+
+func lidarrWithoutTrackArtist(stem, artist string) string {
+	for _, sep := range lidarrArtistSep.FindAllStringIndex(stem, -1) {
+		if sep[0] > lidarrPathSegmentLimit {
+			break
+		}
+		if lidarrSameName(stem[:sep[0]], artist) {
+			return strings.TrimSpace(stem[sep[1]:])
+		}
+	}
+	return stem
 }
 
 func (s *Service) saveLidarrSnapshots(ctx context.Context, snapshots []lidarrSnapshot) ([]LidarrRelease, error) {

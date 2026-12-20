@@ -1,117 +1,182 @@
 # Soulseekarr
 
-Soulseekarr is a single-operator Soulseek daemon with an embedded web interface. It provides live search, peer browsing, a persistent download queue, share indexing and uploads, setup diagnostics, and an optional MCP endpoint.
+A lightweight, self-hosted Soulseek client with built-in Lidarr integration.
+
+I built Soulseekarr to have a low-memory Soulseek client running on my NAS and to download albums requested by Lidarr automatically.
+
+Its main purpose is to act as a proxy between Lidarr's existing Usenet integration and the Soulseek network. Lidarr can search for albums, grab releases and organize completed downloads. You can also use Soulseekarr independently for manual downloads.
+
+The Go daemon includes a native Soulseek engine, embedded Svelte web UI, SQLite state, bounded searches and configurable transfer concurrency.
+
+## Features
+
+- **Lidarr integration** — interactive and automatic album searches, grabs, download tracking and completed-download handling.
+- **Web client** — live search, track and album selection, peer browsing, private chat and file downloads.
+- **Persistent transfers** — resumable downloads, queues, retries, pause and cancel.
+- **Sharing** — index existing music libraries and upload files to Soulseek peers.
+- **Bandwidth management** — configurable speed limits, connection limits and weekly transfer schedules.
+- **Remote access** — web authentication, REST API, live events, diagnostics and optional MCP support.
+
+## How it works
+
+Soulseekarr exposes two Usenet-compatible interfaces that Lidarr already supports.
+
+| Interface | Purpose |
+| --- | --- |
+| **Newznab indexer** | Turns artist and album queries into live Soulseek searches. |
+| **SABnzbd download client** | Queues the selected album and reports progress and completion to Lidarr. |
+
+The NZB acts as a reference to the selected Soulseek release. All audio files come directly from Soulseek peers. Only Lidarr and Soulseekarr are required for this workflow.
+
+```mermaid
+sequenceDiagram
+    participant L as Lidarr
+    participant A as Soulseekarr
+    participant S as Soulseek network
+    L->>A: Search artist and album (Newznab)
+    A->>S: Search and browse peer folders
+    S-->>A: Available album files
+    A-->>L: Matching releases with NZB links
+    L->>A: Fetch selected NZB
+    A-->>L: NZB with release reference
+    L->>A: Submit NZB (SABnzbd API)
+    A->>S: Request selected album files
+    loop During download
+        S-->>A: Audio data from peer
+        L->>A: Poll queue and history
+        A-->>L: Download progress
+    end
+    L->>A: Poll history
+    A-->>L: Completed album folder
+    Note over L: Import and rename into music library
+```
+
+## Getting started
+
+### Docker (including Synology)
+
+Import an [AMD64 or ARM64 release image](deploy/synology/README.md#pick-the-archive) or build from the repository root.
+
+```sh
+docker build -t angedelamort/soulseekarr:latest .
+```
+
+1. Copy [.env.example](deploy/synology/.env.example) to `.env` alongside [compose.yaml](deploy/synology/compose.yaml). Match `SOULSEEKARR_IMAGE_TAG` to your image tag (default `latest`).
+2. Set `PUID` and `PGID` to the numeric user and group IDs that own the mounted folders (default `1000`). Set `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` (at least 12 characters) for web sign-in.
+3. Set `SOULSEEKARR_DOWNLOADS_DIR` to a dedicated downloads folder and `SOULSEEKARR_SHARES_DIR` to your music library. The Compose file uses these mounts by default.
+
+   | Host folder | Container path | Access |
+   | --- | --- | --- |
+   | `./config` | `/config` | Read/write |
+   | `./downloads` | `/downloads` | Read/write |
+   | `./shares` | `/shares` | Read-only |
+
+4. Start the container from the directory containing the Compose file.
+
+   ```sh
+   docker compose up -d
+   ```
+
+5. Open the web UI at `http://<your-host>:8842`, sign in and follow the first-time setup below.
+
+Default TCP ports are `8842` for HTTP and `50300` for Soulseek peers. Both are configurable in `.env`.
+
+On first start, Soulseekarr creates `/config/config.yaml`. Keep `/config` private and on local storage for SQLite and saved credentials.
+
+For image import, deployment on a NAS and updates, see the [Synology Container Manager guide](deploy/synology/README.md).
+
+### First-time setup
+
+- In **Settings → General**, enter your Soulseek username and password and click **Connect**. Credentials are saved privately beside the database.
+- Set **Completed downloads** and **Incomplete downloads**. Container defaults are `/downloads/complete` and `/downloads/.incomplete`. Both must be on the same filesystem for hard-link finalization.
+- In **Shares**, add your music library (`/shares` by default) to index it. Keep raw downloads outside the library.
+- Use **Settings → Access** to manage web sign-in and **Settings → Diagnostics → Run checks** to review the setup.
+
+Folder settings persist in SQLite and take precedence over YAML defaults. Leave `SOULSEEKARR_DOWNLOAD_DIR` and `SOULSEEKARR_SHARE_ROOTS` unset to manage them in the app. [Example configuration](config.example.yaml)
+
+## Connect Lidarr
+
+1. In **Settings → Lidarr**, enable the bridge, choose a **Newznab test album** available on Soulseek and save. The setup cards show each API key and endpoint.
+2. In Lidarr, turn on **Show Advanced**. Add a **SABnzbd** download client using the Soulseekarr host, port and download-client API key, URL Base `/integrations/lidarr/sabnzbd` and category `soulseekarr`. Test and save.
+3. Add a **Newznab** indexer with the Soulseekarr URL, API Path `/integrations/lidarr/newznab/api`, indexer API key and categories `3000, 3010, 3040`. Select the SABnzbd entry as its download client. Enable Interactive Search, disable RSS, test and save.
+4. Give Lidarr access to completed downloads and enable **Completed Download Handling**. Use matching folder paths or a Remote Path Mapping.
+5. Try an interactive album search. After a successful import, you can enable Automatic Search for Wanted searches.
+
+Under **Connect to Lidarr (optional)**, save Lidarr's URL and API key to compare available files against expected track lists. The bridge supports single-disc FLAC and MP3 albums from one peer per result.
+
+[Detailed Lidarr setup and troubleshooting](docs/lidarr-integration.md#setup)
+
+### Downloads and your music library
+
+Lidarr grabs are imported automatically. You can also search and queue tracks or albums from Soulseekarr directly, then use Lidarr's **Wanted → Manual Import** to organize those downloads.
+
+```mermaid
+flowchart TD
+    A["Soulseekarr transfer queue"] --> B["Incomplete downloads (/downloads/.incomplete)"]
+    B -->|Finalize| C["Completed downloads (/downloads/complete)"]
+    C -->|"Automatic import for Lidarr grabs"| D["Organized music library"]
+    C -->|"Optional Manual Import"| D
+    D -->|"Share via /shares (read-only)"| E["Soulseekarr share index"]
+```
+
+Lidarr needs write access to its library, which Soulseekarr can share read-only.
+
+[Library organization and shared paths](docs/library-import.md)
+
+## Transfer limits and schedule
+
+- **Settings → Transfers** controls total upload and download rates (KiB/s), peer connections, upload slots and concurrent downloads. A rate of `0` means unlimited speed, and `0` upload slots disables uploads.
+- **Settings → Schedule** lets you choose a time zone, paint permitted transfer hours, then enable and save the schedule. Outside those hours, Soulseek stays connected and downloads pause until they can resume from their partial files. Interrupted uploads depend on peers requesting a retry.
+
+Canceled jobs retain partial data until discarded explicitly.
+
+## REST, SSE and MCP
+
+Create an **Operator** or **Diagnostics only** bearer key in **Settings → API keys**. REST provides automation, with live updates via SSE. `/healthz` reports liveness and `/readyz` reports database readiness.
+
+For MCP, set `mcp.enabled: true` in YAML and restart. Create an MCP key and connect using Streamable HTTP at `http://localhost:8842/mcp` with `Authorization: Bearer <key>`. Starting searches, browsing peers and queueing files through MCP require `mcp.allow_mutations: true` and an **MCP read and write** key.
+
+For remote browser access, use an HTTPS reverse proxy, preserve the original Host header and set `http.secure_cookies: true`.
+
+[REST API](api/openapi.yaml) · [Diagnostics API](api/diagnostics.openapi.yaml) · [Remote access](docs/remote-diagnostics.md)
 
 ## Run locally
 
-Node is only needed during development and packaging. The UI is embedded into the Go binary at compile time, so rebuild the frontend whenever you change `web/` before starting the daemon.
+Install Go and Node.js (versions in [go.mod](go.mod) and [Dockerfile](Dockerfile)). Node.js is only required to build the embedded UI.
 
-Fastest loop (rebuilds UI, frees port 8842, then starts):
+Use a local demo with fictional peers, generated file bytes and isolated state in `data/demo/`.
+
+**Windows PowerShell**
 
 ```powershell
-.\scripts\dev.ps1
+.\scripts\dev.ps1 --demo
 ```
+
+**Linux/macOS**
 
 ```sh
-bash scripts/dev.sh
+bash scripts/dev.sh --demo
 ```
 
-Pass `--demo` to either script for the local fixture. Manual steps:
+The scripts rebuild the UI, free port `8842` and start the daemon. Open [http://127.0.0.1:8842](http://127.0.0.1:8842), search for **Night Atlas** or **Meridian**, or message `needlecraft` in **Chat**.
+
+For a live connection, copy [config.example.yaml](config.example.yaml) to `config.yaml`, set `http.admin_username` and `http.admin_password` (or `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD`), then run the same script without `--demo`. Connect your Soulseek account in the web UI. Existing Soulseek credentials in YAML are supported as a startup fallback.
+
+### Development and verification
 
 ```sh
 cd web
 npm ci
-npm run build
-cd ..
-go run ./cmd/soulseekd --demo
-```
-
-Open [http://127.0.0.1:8842](http://127.0.0.1:8842) and search for **Night Atlas** or **Meridian**. Demo mode uses fictional peers and generated file bytes and keeps its state under `data/demo/`. Try **Chat** with `needlecraft` for a simulated reply. Real Soulseek searches, transfers, and private chat require a live connection. After a rebuild, a normal browser reload is enough to pick up the new UI.
-
-To connect to Soulseek, open **Settings → General**, enter the Soulseek username and password, and click **Connect**. Soulseekarr saves the account beside the SQLite database in a private file and signs in without a restart. Existing `soulseek.username` and `soulseek.password` values in `config.yaml` still work as a startup fallback until an account is saved in the app. Keep that file private.
-
-Set `admin_username` and `admin_password` under `http` in `config.yaml` to create the first browser account. Use a password of at least 12 characters. `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` override those fields when they are set.
-
-```sh
-go run ./cmd/soulseekd --config config.yaml
-```
-
-Sign in with the browser credentials you chose. Soulseekarr saves the password hash in SQLite during first-run setup. Change saved credentials under **Settings → Access**. For remote browser use, put the service behind an HTTPS reverse proxy, preserve the original Host header, and set `http.secure_cookies: true`. In **Settings → API keys**, choose **Operator** for remote configuration and other REST operations, or **Diagnostics only** for health reports and setup checks. Create those keys in the app after it is running.
-
-Set **Settings → General → Completed downloads** and **Incomplete downloads** to directories as seen by the daemon. Soulseekarr creates either folder if it is missing. Newly queued downloads use those folders. Add and remove folders from **Shares**. Saving shares triggers an index scan. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
-
-## Container
-
-Map three host folders into the container. Use a downloads folder that belongs to Soulseekarr, separate from another client's queue.
-
-| Host folder | Container path | Access |
-| --- | --- | --- |
-| Configuration | `/config` | Read/Write |
-| Downloads | `/downloads` | Read/Write |
-| Library | `/shares` or `/shares/music` | Read-Only |
-
-`/config` holds `config.yaml`, `state.db`, and the saved Lidarr connection. Keep that folder on local storage. `/downloads` holds incomplete and completed files on the same filesystem, because a finished download is hard-linked into the completed folder. Add more libraries with extra mounts under `/shares`.
-
-On first start the image writes `/config/config.yaml` when that file is missing. Connect the Soulseek account under **Settings → General**. `soulseek.username` and `soulseek.password` in that file remain a startup fallback. Keep the config folder private. The container defaults are:
-
-```yaml
-transfers:
-  incomplete_dir: /downloads/.incomplete
-  completed_dir: /downloads/complete
-```
-
-**Settings → General** lets you set **Completed downloads** and **Incomplete downloads** to container paths such as `/downloads/complete` and `/downloads/.incomplete`. Soulseekarr creates either folder if it is missing. Both folders must stay on the same filesystem so a finished download can be hard-linked into the completed folder. Add `/shares/music` under **Shares**, using the path inside the container. Saving shares triggers an index scan. Keep completed downloads out of Shares.
-
-Set `PUID` and `PGID` to the numeric IDs of the NAS account that owns the mounted folders. On the NAS, `id` prints `uid=` and `gid=`. The defaults are `1000`. The entrypoint takes ownership of `/config` and `/downloads`, then runs the daemon as that account. Publish TCP `8842` for the web UI and TCP `50300` for Soulseek peers.
-
-| Variable | Use |
-| --- | --- |
-| `PUID` and `PGID` | NAS user and group IDs for `/config` and `/downloads`. |
-| `SOULSEEKARR_ADMIN_USERNAME` and `SOULSEEKARR_ADMIN_PASSWORD` | First browser account when those YAML fields are empty. Set both, or neither. |
-| `SOULSEEKARR_PEER_PORT` | Listen port when it differs from `50300`. Match the published peer port. |
-| `TZ` | Optional container clock, such as `America/Toronto`. **Settings → Schedule** can also use an IANA time zone. |
-| `SOULSEEKARR_DOWNLOAD_DIR` | Overrides the completed-download folder. |
-| `SOULSEEKARR_SHARE_ROOTS` | JSON array that overrides share folders. |
-
-Leave the last two unset to manage folders in the app. UI and REST folder settings persist in SQLite and take precedence over YAML defaults.
-
-For Synology image import and Compose, see the [Container Manager setup and release workflow](deploy/synology/README.md). Keep the incomplete and completed directories under the daemon account's control. Canceled jobs retain partial data until you discard it explicitly.
-
-## Bandwidth and weekly schedule
-
-**Settings → Transfers** sets total upload and download rates, peer connection capacity, upload slots, and concurrent downloads overall and per peer. Rates are in KiB/s across all file transfers in each direction. A rate of `0` leaves that direction unlimited, and `0` upload slots turns off uploads. Lower connection and concurrency limits take effect as existing connections and transfers finish. YAML provides startup defaults before these settings are saved in SQLite.
-
-In **Settings → Schedule**, choose a time zone, paint allowed hours, then enable the schedule and save. **Add nights** allows 22:00–07:00 daily. **Add weekdays** adds Monday through Friday, 09:00–17:00. Paused hours stop file transfers while Soulseek stays connected. Downloads return to the queue and resume from their partial files. Interrupted uploads depend on the remote client to request a retry. The REST settings endpoint is `/api/v1/settings/traffic`.
-
-## Lidarr
-
-To search and grab from inside Lidarr, turn on **Enable Lidarr bridge** under **Settings → Lidarr** and click **Save settings**. Use the generated keys and paths shown there to add Soulseekarr as a **SABnzbd** download client and a **Newznab** indexer. Give Lidarr access to the completed-download folder and enable Completed Download Handling. Lidarr talks to Soulseekarr using the bridge keys and imports the completed files. [Set up Lidarr search and grab](docs/lidarr-integration.md#setup)
-
-Open **Connect to Lidarr (optional)** under **Settings → Lidarr** and save the **Lidarr URL** and **Lidarr API key** to check expected album tracks before a grab.
-
-Soulseekarr stores the optional connection beside the SQLite database in a private file. The key is write-only through the app.
-
-Albums queued in Soulseekarr finish in the completed-download folder. Import those files from Lidarr with **Wanted → Manual Import**. Lidarr chooses the artist, release, and library destination. Give Lidarr access to the completed-download folder, using the path Lidarr sees. [Lidarr import troubleshooting](https://wiki.servarr.com/lidarr/troubleshooting)
-
-## REST, SSE, and MCP
-
-Use an operator bearer key from a script or a browser session with its CSRF token. `/healthz` reports process liveness. `/readyz` reports local database readiness so the UI stays usable during a Soulseek outage. REST supports async search, browse, diagnostics, Soulseek account connection, and transfer creation. Search pages use cursors tied to the query filters, sort, and result revision. The SSE stream supplies updates and a reset event if replay has expired. [REST contract](api/openapi.yaml) · [Diagnostics contract](api/diagnostics.openapi.yaml)
-
-To use MCP, set `mcp.enabled: true` in YAML and restart. Create an MCP key in **Settings → API keys**. Connect the client to `http://127.0.0.1:8842/mcp` using Streamable HTTP and `Authorization: Bearer <key>`. Read keys can inspect results, transfers, and status. To enable tools that start searches, browse or queue files, set `mcp.allow_mutations: true` and use an MCP read-and-write key. Queue tools take explicit result IDs and a destination profile.
-
-## Verification and scope
-
-```sh
-go vet ./...
-go test ./...
-go test -race ./...
-cd web
 npm run check
 npm run build
 npx playwright install chromium
 npm test
+cd ..
+go vet ./...
+go test ./...
+go test -race ./...
 ```
 
-Run the race detector with a C compiler on your PATH. Browser tests start an isolated demo daemon and cover desktop and mobile layouts. The fake network verifies login, reconnect, search, peer browse, direct and relayed file connections, uploads, and restart offsets. The Lidarr fixture verifies setup, redaction, preflight, idempotent command submission, and command status. The optional live Soulseek check uses only the dedicated account and performs login without a search.
+The race detector requires a C compiler. Browser tests use an isolated demo daemon. Go tests include local Soulseek network fixtures, persistent transfer recovery and the Lidarr bridge.
 
-[Implementation notes and open milestones](docs/implementation.md) keep the design proposals in [PROJECT.md](PROJECT.md) in sync with this release.
+[Implementation status and verified behavior](docs/implementation.md) · [Architecture](docs/architecture.md) · [Project design](PROJECT.md)
