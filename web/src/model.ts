@@ -124,6 +124,7 @@ export function total(j: Job) { return j.files.reduce((n, f) => n + f.size, 0) }
 export function done(j: Job) { return j.files.reduce((n, f) => n + f.downloaded_bytes, 0) }
 export function jobGroup(j: Job): string {
   if (['negotiating', 'transferring', 'verifying'].includes(j.status)) return 'Active'
+  if (j.status === 'remote_queued' && j.files.some(f => f.status === 'completed')) return 'Active'
   if (j.status === 'failed') return 'Needs attention'
   if (j.status === 'completed') return 'Completed'
   if (j.status === 'canceled') return 'History'

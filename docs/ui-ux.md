@@ -68,8 +68,8 @@ Use one row per job. A row presents title, peer, current state, progress, and it
 
 | View | States and actions |
 | --- | --- |
-| **Active** | Connecting to peer, Downloading, or Finalizing. Show Pause during connection or download when available. Let a finalizing file finish safely. |
-| **Queued** | Queued locally, Waiting on peer, Waiting to retry, or Paused. Show peer-reported position when available, next retry time for backoff, and Resume for paused jobs. |
+| **Active** | Connecting to peer, Downloading, Finalizing, or preparing and waiting for the next file after a file completes. Keep the job visible between files. Show Pause during connection or download when available. Let a finalizing file finish safely. |
+| **Queued** | Queued locally, Waiting on peer for the first file, Waiting to retry, or Paused. Show peer-reported position when available, next retry time for backoff, and Resume for paused jobs. |
 | **Completed** | Finished jobs with destination, finish time, and file summary. Canceled jobs remain accessible through a history filter with their own status. |
 | **Needs attention** | Failed downloads and blocked library imports with an applicable action. Show the affected stage and use a specific reason such as “Lidarr cannot see the completed folder” with a link to the path settings. |
 

@@ -20,6 +20,18 @@ import (
 	"soulseekarr/internal/engine"
 )
 
+func TestTransferCountsKeepAlbumActiveBetweenFiles(t *testing.T) {
+	jobs := []app.Job{
+		{Status: "remote_queued", Files: []app.JobFile{{Status: "remote_queued"}}},
+		{Status: "remote_queued", Files: []app.JobFile{{Status: "completed"}, {Status: "remote_queued"}}},
+		{Status: "negotiating", Files: []app.JobFile{{Status: "completed"}, {Status: "queued"}}},
+		{Status: "queued", Files: []app.JobFile{{Status: "completed"}, {Status: "queued"}}},
+	}
+	if got := transferCounts(jobs); got.Active != 2 || got.Queued != 2 {
+		t.Fatalf("expected two active and two queued jobs, got %+v", got)
+	}
+}
+
 func testServer(t *testing.T, required bool, configure ...func(*config.Config)) (http.Handler, *app.Service) {
 	t.Helper()
 	return testServerWithNetwork(t, required, func(d engine.Demo) engine.Network { return d }, configure...)

@@ -20,31 +20,45 @@
   let next = $state('')
   let focused = $derived(jobs.find(j => j.id === selectedJob))
   let lastSelected = ''
+  let lastGroup = ''
+  let request = 0
+  let applied = 0
 
   $effect(() => { const id = selectedJob; const change = revision; void change; untrack(() => void load('', id)) })
   $effect(() => {
-    if (focused && focused.id !== lastSelected) {
-      lastSelected = focused.id
-      untrack(() => { tab = jobGroup(focused!) })
+    if (focused) {
+      const id = focused.id
+      const group = jobGroup(focused)
+      untrack(() => {
+        if (id !== lastSelected || tab === lastGroup) tab = group
+        lastSelected = id
+        lastGroup = group
+      })
     }
     if (!selectedJob) lastSelected = ''
   })
   async function load(cursor = '', id = selectedJob) {
+    const current = ++request
     try {
       const data = await api<{items: Job[]; next_cursor?: string}>('/transfers?limit=100' + (cursor ? '&cursor=' + cursor : ''))
-      next = data.next_cursor || ''
+      if (current < applied || id !== selectedJob) return
       const merged = cursor ? [...jobs, ...data.items.filter(j => !jobs.some(old => old.id === j.id))] : data.items
       if (id && !merged.some(j => j.id === id)) merged.push(await api<Job>('/transfers/' + id))
+      if (current < applied || id !== selectedJob) return
+      applied = current
+      next = data.next_cursor || ''
       jobs = merged
-    } catch (e) { showError(e) }
+    } catch (e) { if (current === request) showError(e) }
   }
   async function action(j: Job, which: string) {
     if (which === 'discard-partials' && !window.confirm('Discard the incomplete files for this canceled transfer?')) return
     try {
       const updated = await api<Job>('/transfers/' + j.id + '/' + which, 'POST')
+      applied = ++request
       jobs = jobs.map(j => j.id === updated.id ? updated : j)
       tab = jobGroup(updated)
       notify(states[updated.status] || updated.status)
+      void load()
     } catch (e) { showError(e) }
   }
 </script>
@@ -60,7 +74,7 @@
       {@const ready = playable(j)}
       <div class="job-row" class:selected-row={j.id === selectedJob}>
         <a href={'#transfers/' + j.id} class="name-cell"><strong>{j.title}</strong><span>{j.peer} · {j.files.length} {j.files.length === 1 ? 'file' : 'files'}</span></a>
-        <div class="job-state"><span>{states[j.status] || title(j.status)}</span><progress value={done(j)} max={total(j) || 1} aria-label={'Progress for ' + j.title}></progress><small>{bytes(done(j))} of {bytes(total(j))}</small></div>
+        <div class="job-state"><span>{j.status === 'negotiating' && j.files.some(f => f.status === 'completed') ? 'Preparing next file' : states[j.status] || title(j.status)}</span><progress value={done(j)} max={total(j) || 1} aria-label={'Progress for ' + j.title}></progress><small>{bytes(done(j))} of {bytes(total(j))}</small></div>
         {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={16} /></button>{/if}
         {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
       </div>

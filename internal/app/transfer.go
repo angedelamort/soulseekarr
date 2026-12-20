@@ -545,6 +545,16 @@ func (s *Service) updateJob(id string, fn func(*Job) bool) bool {
 }
 func (s *Service) runJob(ctx context.Context, id string) {
 	defer func() {
+		// A stopped worker may be between files, before the next attempt starts.
+		if ctx.Err() != nil {
+			s.updateJob(id, func(j *Job) bool {
+				if j.Status != "negotiating" {
+					return false
+				}
+				j.Status = "queued"
+				return true
+			})
+		}
 		s.transferMu.Lock()
 		delete(s.running, id)
 		s.transferMu.Unlock()
@@ -592,7 +602,7 @@ func (s *Service) runJob(ctx context.Context, id string) {
 				if done {
 					j.Status = "completed"
 				} else {
-					j.Status = "queued"
+					j.Status = "negotiating"
 				}
 				return true
 			}) {

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import type { Job } from '../src/model'
 
 test.afterEach(async ({ page }) => {
   const session = await page.request.get('/api/v1/session')
@@ -93,6 +94,74 @@ test('queues one specific search result with its row icon', async ({ page }) => 
   await page.getByRole('link', { name: 'View transfer' }).click()
   const detail = page.getByRole('region', { name: 'Transfer details' })
   await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
+})
+
+test('keeps the active album and its details in place between files', async ({ page }) => {
+  const now = new Date().toISOString()
+  const job: Job = {
+    id: 'album-fixture', title: 'Album fixture', peer: 'needlecraft', destination_profile: 'music',
+    status: 'transferring', directory: 'album', created_at: now, updated_at: now,
+    files: ['First.flac', 'Second.flac'].map((name, i) => ({
+      id: String(i), name, peer: 'needlecraft', path: 'album/' + name, folder: 'album',
+      format: 'flac', size: 1024, bitrate: null, duration: null, sample_rate: null, bit_depth: null,
+      free_slot: true, speed: null, queue: null, attempts: i ? 0 : 1,
+      status: i ? 'queued' : 'transferring', downloaded_bytes: i ? 0 : 512, bytes_per_second: i ? 0 : 512,
+    })),
+  }
+  await page.addInitScript(() => {
+    const NativeEventSource = window.EventSource
+    window.EventSource = class extends NativeEventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options)
+        window.addEventListener('fixture-transfer-update', () => this.dispatchEvent(new Event('transfer.updated')))
+      }
+    }
+  })
+  await page.route('**/api/v1/transfers?limit=100', route => route.fulfill({ json: { items: [job], total: 1 } }))
+  await page.route('**/api/v1/status', async route => {
+    const response = await route.fetch()
+    const status = await response.json()
+    const completed = job.status === 'completed'
+    await route.fulfill({ response, json: { ...status, transfers: {
+      active: completed ? 0 : 1, queued: 0, needs_attention: 0,
+      bytes_per_second: job.files.reduce((sum, file) => sum + file.bytes_per_second, 0),
+    } } })
+  })
+  await page.goto('/#transfers/' + job.id)
+  const row = page.locator('.job-row').filter({ hasText: job.title })
+  const detail = page.getByRole('region', { name: 'Transfer details' })
+  const active = page.getByRole('button', { name: 'Active 1', exact: true })
+  await expect(row.getByText('Downloading', { exact: true })).toBeVisible()
+  await expect(active).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.rate')).toHaveText('↓ 512 B/s')
+  await row.evaluate(element => element.setAttribute('data-original-row', 'true'))
+  await detail.evaluate(element => element.setAttribute('data-original-detail', 'true'))
+
+  async function update(state: string, label: string) {
+    job.status = state
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-transfer-update')))
+    await expect(row.getByText(label, { exact: true })).toBeVisible()
+    await expect(row).toHaveAttribute('data-original-row', 'true')
+    await expect(detail).toHaveAttribute('data-original-detail', 'true')
+    await expect(active).toHaveAttribute('aria-pressed', 'true')
+  }
+  Object.assign(job.files[0], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
+  await update('negotiating', 'Preparing next file')
+  await expect(detail.getByText('1 of 2 files complete', { exact: true })).toBeVisible()
+  await expect(page.locator('.rate')).toHaveText('↓ 0 B/s')
+  job.files[1].status = 'remote_queued'
+  await update('remote_queued', 'Waiting on peer')
+  Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: 512, bytes_per_second: 512 })
+  await update('transferring', 'Downloading')
+  await expect(row.getByRole('progressbar')).toHaveAttribute('value', '1536')
+
+  Object.assign(job.files[1], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
+  job.status = 'completed'
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-transfer-update')))
+  await expect(detail.getByText('2 of 2 files complete', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Completed 1', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(row).toBeVisible()
+  await expect(detail).toHaveAttribute('data-original-detail', 'true')
 })
 
 test('groups album tracks under each source and queues one copy', async ({ page }) => {

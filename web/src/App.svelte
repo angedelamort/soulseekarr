@@ -26,7 +26,7 @@
   let notices = $state<Snapshot>()
   let notifications = $state(false)
   let stream: EventSource | undefined
-  let refreshTimer: ReturnType<typeof setTimeout>
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let revision = $state(0)
   let chatRevision = $state(0)
   let chatRefreshTimer: ReturnType<typeof setTimeout>
@@ -115,8 +115,9 @@
     const events = new EventSource('/api/v1/events')
     stream = events
     const refresh = () => {
-      clearTimeout(refreshTimer)
+      if (refreshTimer !== undefined) return
       refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
         revision++; void refreshStatus()
         if (section === 'Shares') void loadShares()
       }, 200)
@@ -223,7 +224,7 @@
             </div>
           {/if}
           {#if status?.session.state === 'demo' && section !== 'Settings'}<a class="mode-label" href="#settings">Demo mode</a>{/if}
-          {#if section === 'Transfers' && status?.transfers.bytes_per_second}<span class="rate">↓ {bytes(status.transfers.bytes_per_second)}/s</span>{/if}
+          {#if section === 'Transfers' && status && (status.transfers.active || status.transfers.bytes_per_second)}<span class="rate">↓ {bytes(status.transfers.bytes_per_second)}/s</span>{/if}
         </div>
         {@render notifyButton('notify-mobile')}
       </header>

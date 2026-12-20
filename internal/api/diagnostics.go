@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"soulseekarr/internal/app"
@@ -58,7 +59,13 @@ func transferCounts(jobs []app.Job) counts {
 		switch j.Status {
 		case "negotiating", "transferring", "verifying":
 			c.Active++
-		case "queued", "remote_queued", "paused", "retry_wait":
+		case "remote_queued":
+			if slices.ContainsFunc(j.Files, func(f app.JobFile) bool { return f.Status == "completed" }) {
+				c.Active++
+			} else {
+				c.Queued++
+			}
+		case "queued", "paused", "retry_wait":
 			c.Queued++
 		case "failed":
 			c.Attention++

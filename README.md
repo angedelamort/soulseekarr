@@ -99,12 +99,29 @@ Folder settings persist in SQLite and take precedence over YAML defaults. Leave 
 1. In **Settings → Lidarr**, enable the bridge, choose a **Newznab test album** available on Soulseek and save. The setup cards show each API key and endpoint.
 2. In Lidarr, turn on **Show Advanced**. Add a **SABnzbd** download client using the Soulseekarr host, port and download-client API key, URL Base `/integrations/lidarr/sabnzbd` and category `soulseekarr`. Test and save.
 3. Add a **Newznab** indexer with the Soulseekarr URL, API Path `/integrations/lidarr/newznab/api`, indexer API key and categories `3000, 3010, 3040`. Select the SABnzbd entry as its download client. Enable Interactive Search, disable RSS, test and save.
-4. Give Lidarr access to completed downloads and enable **Completed Download Handling**. Use matching folder paths or a Remote Path Mapping.
+4. [Mount Soulseekarr's completed downloads in Lidarr](#give-lidarr-access-to-completed-downloads) and enable **Completed Download Handling**.
 5. Try an interactive album search. After a successful import, you can enable Automatic Search for Wanted searches.
 
 Under **Connect to Lidarr (optional)**, save Lidarr's URL and API key to compare available files against expected track lists. The bridge supports single-disc FLAC and MP3 albums from one peer per result.
 
 [Detailed Lidarr setup and troubleshooting](docs/lidarr-integration.md#setup)
+
+### Give Lidarr access to completed downloads
+
+Soulseekarr's SABnzbd-compatible download client reports the finalized path of each completed grab. With the default settings, this is `/downloads/complete/lidarr/<album-job>`. Lidarr needs read/write access to the same physical folder from inside its own container.
+
+For example, on Synology, add the following completed-download mount to the Lidarr container alongside its existing volumes.
+
+| Container | NAS host folder (example) | Container path | Access |
+| --- | --- | --- | --- |
+| Soulseekarr | `/volume1/docker/soulseekarr/downloads` | `/downloads` | Read/write |
+| Lidarr | `/volume1/docker/soulseekarr/downloads/complete` | `/downloads/complete` | Read/write |
+
+Use the actual host folder mapped to `/downloads` in your Soulseekarr container, followed by `/complete`. If Lidarr already mounts another download client's folder at `/downloads`, the `/downloads/complete` child mount can coexist with it. Recreate the Lidarr container with the new volume so that the completed album is visible at the reported path. If you configure a custom completed-download folder in Soulseekarr, use that folder's corresponding host path and container path instead.
+
+If you prefer to mount the same completed folder at a different path, such as `/soulseekarr-complete`, add a **Remote Path Mapping** in Lidarr under **Settings → Download Clients**. Set **Host** to the Soulseekarr SABnzbd client's host, **Remote Path** to `/downloads/complete/`, and **Local Path** to `/soulseekarr-complete/`. This translates the download client's path into the path Lidarr can access.
+
+If Activity shows **Downloaded - Waiting to Import** with “No files found are eligible for import,” verify that Lidarr can open the completed album folder and read its audio files. Check the volume mount, optional path mapping, and filesystem permissions.
 
 ### Downloads and your music library
 
