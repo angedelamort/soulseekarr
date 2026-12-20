@@ -56,8 +56,8 @@ jobs:
           docker rm -f soulseekarr-puid
           test -f "$RUNNER_TEMP/soulseekarr-config/config.yaml"
           test "$(stat -c %u "$RUNNER_TEMP/soulseekarr-config/config.yaml")" = 1026
-          cid=$(docker run -d --rm -p 127.0.0.1::8842 soulseekarr:ci --demo --listen 0.0.0.0:8842)
-          trap 'docker stop "$cid"' EXIT
+          cid=$(docker run -d -p 127.0.0.1::8842 soulseekarr:ci --demo --listen 0.0.0.0:8842)
+          trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
           port=$(docker port "$cid" 8842/tcp | cut -d: -f2)
           curl --fail --retry 15 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/healthz"
 

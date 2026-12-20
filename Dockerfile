@@ -28,6 +28,7 @@ ENV PUID=1000 \
 RUN apk add --no-cache ca-certificates tzdata su-exec \
     && mkdir -p /config /downloads /shares \
     && chown 1000:1000 /config /downloads /shares
+WORKDIR /config
 COPY --from=builder /out/soulseekd /usr/local/bin/soulseekd
 COPY deploy/synology/config.example.yaml /usr/local/share/soulseekarr/config.yaml
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
