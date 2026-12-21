@@ -82,7 +82,7 @@ func (s *fixtureServer) serve(conn net.Conn) {
 	var login protocol.Encoder
 	login.U8(1)
 	login.String("fixture")
-	login.U32(0x0100007f)
+	login.U32(0x7f000001)
 	login.String("")
 	login.U8(0)
 	if w.send(false, 1, login) != nil {
@@ -112,7 +112,7 @@ func (s *fixtureServer) serve(conn net.Conn) {
 			s.mu.Unlock()
 			var out protocol.Encoder
 			out.String(peer)
-			out.U32(0x0100007f)
+			out.U32(0x7f000001)
 			if u == nil || s.forceIndirect {
 				out.U32(0)
 			} else {
@@ -129,7 +129,7 @@ func (s *fixtureServer) serve(conn net.Conn) {
 				var out protocol.Encoder
 				out.String(name)
 				out.String(kind)
-				out.U32(0x0100007f)
+				out.U32(0x7f000001)
 				out.U32(port)
 				out.U32(token)
 				out.U8(0)
@@ -176,6 +176,15 @@ func waitState(t *testing.T, c *Client, state string) {
 type fixtureFile struct{ *bytes.Reader }
 
 func (fixtureFile) Close() error { return nil }
+
+func TestDecodePeerAddressWireOrder(t *testing.T) {
+	// The wire contains a reversed IPv4 address followed by a little-endian port.
+	d := protocol.Decode([]byte{42, 113, 0, 203, 0x7c, 0xc4, 0, 0})
+	a := decodeAddress(d)
+	if d.Err != nil || a.host.String() != "203.0.113.42" || a.port != 50300 {
+		t.Fatalf("unexpected peer address: %+v, %v", a, d.Err)
+	}
+}
 
 type stopWriter struct {
 	n int

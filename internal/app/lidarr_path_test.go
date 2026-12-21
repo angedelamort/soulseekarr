@@ -58,6 +58,28 @@ func TestMatchLidarrPathRejectsOtherAlbums(t *testing.T) {
 	}
 }
 
+func TestMatchLidarrPathAcceptsNumberedAlbumLabels(t *testing.T) {
+	for _, folder := range []string{
+		`K-Pop/aespa - LEMONADE - The 2nd Album`,
+		`Musique/[2026] aespa - LEMONADE - The 2nd Album`,
+		`Music/Korean/aespa/aespa - LEMONADE - The 2nd Album - Album (2026) (320)`,
+		`Music/aespa - Discography/[2026.05.29] - aespa - Lemonade (Second Korean Studio Album) (Hi-Res FLAC 24:96)`,
+	} {
+		match, ok := matchLidarrPath(LidarrQuery{Artist: "aespa", Album: "LEMONADE"}, folder)
+		if !ok || match.Artist != "aespa" || match.Album != "LEMONADE" {
+			t.Fatalf("%q => %+v ok=%v", folder, match, ok)
+		}
+	}
+	for _, folder := range []string{
+		`Music/aespa/aespa - LEMONADE (Zedd Remix)`,
+		`Music/aespa/aespa - LEMONADE II - The 2nd Album`,
+	} {
+		if match, ok := matchLidarrPath(LidarrQuery{Artist: "aespa", Album: "LEMONADE"}, folder); ok {
+			t.Fatalf("accepted %q as %+v", folder, match)
+		}
+	}
+}
+
 func TestMatchLidarrPathKeepsYearOnlyAlbumTitle(t *testing.T) {
 	match, ok := matchLidarrPath(LidarrQuery{Artist: "Prince", Album: "1984"}, `Music/Prince/1984`)
 	if !ok || !lidarrSameName(match.Album, "1984") {

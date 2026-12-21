@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"soulseekarr/internal/app"
 	"soulseekarr/internal/config"
 	"soulseekarr/internal/engine"
 )
@@ -17,6 +19,67 @@ import (
 type lidarrTrackFixture struct {
 	engine.Demo
 	listings map[string][]engine.File
+}
+
+type broadSearchFixture struct {
+	engine.Demo
+}
+
+const broadSearchFolder = `Music\aespa\aespa - LEMONADE - The 2nd Album - Album (2026) (320)`
+
+func (f broadSearchFixture) Search(token uint32, query string) error {
+	if query == "aespa" {
+		files, _ := f.Browse(context.Background(), "fixture")
+		f.Hooks.Result(engine.Reply{Peer: "fixture", Token: token, Free: true, Files: append(files,
+			engine.File{Path: `Music\aespa\Armageddon\01. First.mp3`, Size: 16},
+			files[0])})
+	}
+	return nil
+}
+
+func (f broadSearchFixture) Browse(context.Context, string) ([]engine.File, error) {
+	return []engine.File{{Path: broadSearchFolder + `\01. First.mp3`, Size: 16},
+		{Path: broadSearchFolder + `\02. Second.mp3`, Size: 16}}, nil
+}
+
+func (f broadSearchFixture) BrowseFolder(ctx context.Context, peer, folder string) ([]engine.File, error) {
+	return f.Browse(ctx, peer)
+}
+
+func TestSearchAndLidarrRecoverFromEmptyMultiwordSearch(t *testing.T) {
+	h, a := testServerWithNetwork(t, true, func(demo engine.Demo) engine.Network {
+		return broadSearchFixture{Demo: demo}
+	}, func(c *config.Config) {
+		c.LidarrBridge = config.LidarrBridge{Enabled: true, SearchTimeout: 2 * time.Second,
+			IndexerKey: "indexer-fixture-key", DownloadKey: "sabnzbd-fixture-key"}
+	})
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	search := result[app.SearchInfo](t, call(t, h, "POST", "/api/v1/searches", app.SearchRequest{Query: "aespa LEMONADE", Timeout: 2}, 202, admin))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		info, err := a.Search(search.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Status == "finished" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	page := result[app.Page](t, call(t, h, "GET", "/api/v1/searches/"+search.ID+"/results", nil, 200, admin))
+	if page.Search.Query != "aespa LEMONADE" || page.Total != 2 {
+		t.Fatalf("expected the two matching files, got %+v", page)
+	}
+	response := call(t, h, "GET", newznabPath+"?apikey=indexer-fixture-key&t=music&artist=aespa&album=LEMONADE", nil, 200, nil)
+	var feed struct {
+		Titles []string `xml:"channel>item>title"`
+	}
+	if err := xml.Unmarshal(response.Body.Bytes(), &feed); err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Titles) != 1 || !strings.HasPrefix(feed.Titles[0], "aespa - LEMONADE [MP3]") {
+		t.Fatalf("expected matching album release, got %v", feed.Titles)
+	}
 }
 
 func (f lidarrTrackFixture) Search(token uint32, _ string) error {

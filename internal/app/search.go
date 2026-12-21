@@ -63,11 +63,15 @@ type Result struct {
 }
 type search struct {
 	SearchInfo
-	token uint32
-	files []Result
-	byID  map[string]int
-	bytes int
-	dirty bool
+	token         uint32
+	fallbackToken uint32
+	fallbackQuery string
+	fallbackWords []string
+	fallbackAt    time.Time
+	files         []Result
+	byID          map[string]int
+	bytes         int
+	dirty         bool
 }
 type Browse struct {
 	ID      string    `json:"id"`
@@ -99,6 +103,8 @@ func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 	}
 	now := time.Now().UTC()
 	x := &search{SearchInfo: SearchInfo{ID: ID(), Query: q, Status: "running", Started: now, Deadline: now.Add(timeout), Filters: r.Filters}, byID: make(map[string]int)}
+	x.fallbackQuery, x.fallbackWords = broaderSearch(q)
+	x.fallbackAt = now.Add(min(3*time.Second, timeout/3))
 	s.searchMu.Lock()
 	active := 0
 	for _, old := range s.searches {
@@ -110,11 +116,7 @@ func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 		s.searchMu.Unlock()
 		return SearchInfo{}, ErrLimit
 	}
-	for x.token == 0 || s.tokens[x.token] != nil {
-		var b [4]byte
-		_, _ = rand.Read(b[:])
-		x.token = binary.LittleEndian.Uint32(b[:])
-	}
+	x.token = s.newSearchToken()
 	s.searches[x.ID], s.tokens[x.token] = x, x
 	info := x.SearchInfo
 	s.searchMu.Unlock()
@@ -127,9 +129,57 @@ func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 	s.Events.Publish("search.started", x.ID, nil)
 	return info, nil
 }
+
+// For a plain multi-word query, retry using the leading terms if the full
+// query receives no replies. Check every original word against the full path
+// before admitting results from the broader lookup.
+func broaderSearch(query string) (string, []string) {
+	var words []string
+	for _, word := range strings.Fields(query) {
+		if word == "-" {
+			continue
+		}
+		if strings.IndexFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) >= 0 {
+			return "", nil
+		}
+		words = append(words, word)
+	}
+	if len(words) < 2 {
+		return "", nil
+	}
+	query = strings.Join(words[:len(words)-1], " ")
+	if utf8.RuneCountInString(query) < 2 {
+		return "", nil
+	}
+	for i, word := range words {
+		words[i] = strings.ToLower(word)
+	}
+	return query, words
+}
+
+// Call with searchMu held.
+func (s *Service) newSearchToken() uint32 {
+	for {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		token := binary.LittleEndian.Uint32(b[:])
+		if token != 0 && s.tokens[token] == nil {
+			return token
+		}
+	}
+}
+
+func (s *Service) releaseSearchTokens(x *search) {
+	for _, token := range []uint32{x.token, x.fallbackToken} {
+		if s.tokens[token] == x {
+			delete(s.tokens, token)
+		}
+	}
+}
+
 func (s *Service) removeSearch(x *search) {
 	delete(s.searches, x.ID)
-	delete(s.tokens, x.token)
+	s.releaseSearchTokens(x)
 	s.retainedBytes -= x.bytes
 	s.retainedCount -= len(x.files)
 }
@@ -153,10 +203,15 @@ func (s *Service) maintainSearches() {
 					if !online {
 						x.Partial = "connection_lost"
 					}
-					delete(s.tokens, x.token)
+					s.releaseSearchTokens(x)
 					s.Events.Publish("search.finished", x.ID, x.SearchInfo)
-				} else if x.dirty {
-					s.Events.Publish("search.results", x.ID, x.SearchInfo)
+				} else {
+					if x.Status == "running" && x.Count == 0 && x.fallbackQuery != "" && !now.Before(x.fallbackAt) {
+						s.startBroaderSearch(x)
+					}
+					if x.dirty {
+						s.Events.Publish("search.results", x.ID, x.SearchInfo)
+					}
 				}
 				x.dirty = false
 			}
@@ -169,6 +224,29 @@ func (s *Service) maintainSearches() {
 		}
 	}
 }
+
+// Call with searchMu held. Each search gets at most one broader request, using
+// the same deadline and result limits as its original request.
+func (s *Service) startBroaderSearch(x *search) {
+	query := x.fallbackQuery
+	x.fallbackQuery = ""
+	token := s.newSearchToken()
+	x.fallbackToken = token
+	s.tokens[token] = x
+	s.spawn(func() {
+		s.searchMu.Lock()
+		active := s.tokens[token] == x && x.Count == 0 && time.Now().Before(x.Deadline)
+		s.searchMu.Unlock()
+		if !active || s.ctx.Err() != nil || s.Network.Search(token, query) != nil {
+			s.searchMu.Lock()
+			if s.tokens[token] == x {
+				delete(s.tokens, token)
+			}
+			s.searchMu.Unlock()
+		}
+	})
+}
+
 func (s *Service) addReply(reply engine.Reply) {
 	s.searchMu.Lock()
 	defer s.searchMu.Unlock()
@@ -179,6 +257,12 @@ func (s *Service) addReply(reply engine.Reply) {
 	for _, f := range reply.Files {
 		if f.Size < 0 || f.Path == "" || strings.ContainsRune(f.Path, 0) || !utf8.ValidString(f.Path) {
 			continue
+		}
+		if reply.Token == x.fallbackToken {
+			name := strings.ToLower(f.Path)
+			if slices.ContainsFunc(x.fallbackWords, func(word string) bool { return !strings.Contains(name, word) }) {
+				continue
+			}
 		}
 		r := newResult(reply.Peer, f)
 		if _, ok := x.byID[r.ID]; ok {
@@ -227,7 +311,7 @@ func (s *Service) Search(id string, stop bool) (SearchInfo, error) {
 	}
 	if stop && x.Status == "running" {
 		x.Status = "stopped"
-		delete(s.tokens, x.token)
+		s.releaseSearchTokens(x)
 		s.Events.Publish("search.finished", id, x.SearchInfo)
 	}
 	return x.SearchInfo, nil

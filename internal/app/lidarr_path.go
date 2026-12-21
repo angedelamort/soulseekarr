@@ -17,26 +17,30 @@ type lidarrPathMatch struct {
 const (
 	lidarrPathSegmentLimit = 1024
 	lidarrYearToken        = `(?:19|20)\d{2}`
-	lidarrYearTag          = `(?:\[` + lidarrYearToken + `\]|\(` + lidarrYearToken + `\))`
+	lidarrDateToken        = lidarrYearToken + `(?:[.\-]\d{2}[.\-]\d{2})?`
+	lidarrYearTag          = `(?:\[` + lidarrDateToken + `\]|\(` + lidarrDateToken + `\))`
 	lidarrFormatWord       = `(?:flac|mp3|lossless|hi[ -]?res|web|cd|cue|log|v[0-2]|320(?:[ -]?kbps)?|(?:16|24|32)(?:[ -]?bit)?|(?:44(?:\.1)?|48|88(?:\.2)?|96|176(?:\.4)?|192)(?:[ -]?khz)?)`
-	lidarrFormatWords      = lidarrFormatWord + `(?:[ ,._+\-]+` + lidarrFormatWord + `)*`
+	lidarrFormatWords      = lidarrFormatWord + `(?:[ ,._+:\-]+` + lidarrFormatWord + `)*`
 	lidarrEdition          = `(?:(?:deluxe|expanded|special|limited|anniversary)(?: edition| version)?|(?:` + lidarrYearToken + ` )?remaster(?:ed)?(?: ` + lidarrYearToken + `)?)`
+	lidarrAlbumType        = `(?:(?:the )?(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) (?:(?:korean|japanese|english) )?(?:(?:studio|mini|full[- ]length) )?album|album|ep)`
 )
 
 var (
-	lidarrYearPrefix  = regexp.MustCompile(`^(?:` + lidarrYearToken + `[\s._–—-]+|` + lidarrYearTag + `[\s._–—-]*)`)
-	lidarrYearSuffix  = regexp.MustCompile(`(?:[\s._–—-]+` + lidarrYearToken + `|[\s._–—-]*` + lidarrYearTag + `)$`)
-	lidarrYearOnly    = regexp.MustCompile(`^(?:` + lidarrYearToken + `|` + lidarrYearTag + `)$`)
-	lidarrYearValue   = regexp.MustCompile(lidarrYearToken)
-	lidarrFormatTail  = regexp.MustCompile(`(?i)[\s._–—-]+(?:flac|mp3|lossless)(?:[ ._+\-]+` + lidarrFormatWord + `)*$`)
-	lidarrFormatTag   = regexp.MustCompile(`(?i)^` + lidarrFormatWords + `$`)
-	lidarrYearFormat  = regexp.MustCompile(`(?i)^` + lidarrYearToken + `[ ,._–—-]+` + lidarrFormatWords + `$`)
-	lidarrFormatDir   = regexp.MustCompile(`(?i)^(?:flac|mp3|lossless|hi[ -]?res)(?:[ ._+\-]+` + lidarrFormatWord + `)*$`)
-	lidarrEditionTag  = regexp.MustCompile(`(?i)^` + lidarrEdition + `$`)
-	lidarrEditionTail = regexp.MustCompile(`(?i)[\s_]+[-–—][\s_]+` + lidarrEdition + `$`)
-	lidarrTagTail     = regexp.MustCompile(`[\s._–—-]*(?:\[([^\[\]]+)\]|\(([^()]+)\))$`)
-	lidarrArtistSep   = regexp.MustCompile(`[\s_]+-[\s_]+|[–—]`)
-	lidarrAnyDash     = regexp.MustCompile(`[-–—]`)
+	lidarrYearPrefix    = regexp.MustCompile(`^(?:` + lidarrYearToken + `[\s._–—-]+|` + lidarrYearTag + `[\s._–—-]*)`)
+	lidarrYearSuffix    = regexp.MustCompile(`(?:[\s._–—-]+` + lidarrYearToken + `|[\s._–—-]*` + lidarrYearTag + `)$`)
+	lidarrYearOnly      = regexp.MustCompile(`^(?:` + lidarrYearToken + `|` + lidarrYearTag + `)$`)
+	lidarrYearValue     = regexp.MustCompile(lidarrYearToken)
+	lidarrFormatTail    = regexp.MustCompile(`(?i)[\s._–—-]+(?:flac|mp3|lossless)(?:[ ._+\-]+` + lidarrFormatWord + `)*$`)
+	lidarrFormatTag     = regexp.MustCompile(`(?i)^` + lidarrFormatWords + `$`)
+	lidarrYearFormat    = regexp.MustCompile(`(?i)^` + lidarrYearToken + `[ ,._–—-]+` + lidarrFormatWords + `$`)
+	lidarrFormatDir     = regexp.MustCompile(`(?i)^(?:flac|mp3|lossless|hi[ -]?res)(?:[ ._+\-]+` + lidarrFormatWord + `)*$`)
+	lidarrEditionTag    = regexp.MustCompile(`(?i)^` + lidarrEdition + `$`)
+	lidarrEditionTail   = regexp.MustCompile(`(?i)[\s_]+[-–—][\s_]+` + lidarrEdition + `$`)
+	lidarrAlbumTypeTag  = regexp.MustCompile(`(?i)^` + lidarrAlbumType + `$`)
+	lidarrAlbumTypeTail = regexp.MustCompile(`(?i)[\s_]+[-–—][\s_]+` + lidarrAlbumType + `$`)
+	lidarrTagTail       = regexp.MustCompile(`[\s._–—-]*(?:\[([^\[\]]+)\]|\(([^()]+)\))$`)
+	lidarrArtistSep     = regexp.MustCompile(`[\s_]+-[\s_]+|[–—]`)
+	lidarrAnyDash       = regexp.MustCompile(`[-–—]`)
 )
 
 // matchLidarrPath identifies an album while the original remote folder remains
@@ -192,7 +196,7 @@ func lidarrCleanName(name, want string) (string, int) {
 		var yearTag string
 		if tag := lidarrTagTail.FindStringSubmatch(name); next == name && tag != nil {
 			value := strings.TrimSpace(tag[1] + tag[2])
-			if lidarrEditionTag.MatchString(value) || strings.EqualFold(value, "album") {
+			if lidarrEditionTag.MatchString(value) || lidarrAlbumTypeTag.MatchString(value) {
 				next = strings.TrimSuffix(name, tag[0])
 			} else if lidarrYearFormat.MatchString(value) {
 				next, yearTag = strings.TrimSuffix(name, tag[0]), value
@@ -200,6 +204,9 @@ func lidarrCleanName(name, want string) (string, int) {
 		}
 		if next == name {
 			next = lidarrEditionTail.ReplaceAllString(name, "")
+		}
+		if next == name {
+			next = lidarrAlbumTypeTail.ReplaceAllString(name, "")
 		}
 		if next == name {
 			prefix, suffix := lidarrYearPrefix.FindString(name), lidarrYearSuffix.FindString(name)

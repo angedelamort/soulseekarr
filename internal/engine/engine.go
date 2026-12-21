@@ -439,7 +439,9 @@ func newToken() uint32 {
 }
 func decodeAddress(d *protocol.Decoder) address {
 	ip := d.U32()
-	return address{netip.AddrFrom4([4]byte{byte(ip), byte(ip >> 8), byte(ip >> 16), byte(ip >> 24)}), d.U32()}
+	// Soulseek encodes IPv4 as a little-endian uint32, with the first octet
+	// in the most significant byte of the integer.
+	return address{netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), d.U32()}
 }
 func (c *Client) dialPeer(ctx context.Context, a address) (net.Conn, error) {
 	ip := a.host
