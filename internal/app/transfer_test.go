@@ -216,7 +216,11 @@ func TestTransferPersistsCompletedFilesAndResumesAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.Close()
+	defer func() {
+		if second != nil {
+			second.Close()
+		}
+	}()
 	if got := second.DownloadFolder(); got != newFolder {
 		t.Fatalf("saved download folder = %q, want %q", got, newFolder)
 	}
@@ -247,6 +251,22 @@ func TestTransferPersistsCompletedFilesAndResumesAfterRestart(t *testing.T) {
 			t.Fatalf("completed bytes for %s, error %v", f.Local, err)
 		}
 	}
+	if cleared, err := second.ClearCompleted(); err != nil || cleared != 1 {
+		t.Fatalf("clear completed = %d, %v", cleared, err)
+	}
+	if cleared, err := second.ClearCompleted(); err != nil || cleared != 0 {
+		t.Fatalf("repeated clear completed = %d, %v", cleared, err)
+	}
+	archived, err := second.Job(job.ID)
+	if err != nil || !archived.Archived || archived.Status != "completed" {
+		t.Fatalf("completed transfer history was lost: %+v, %v", archived, err)
+	}
+	for _, f := range archived.Files {
+		got, err := os.ReadFile(filepath.Join(c.Transfers.CompletedDir, archived.Directory, f.Local))
+		if err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("archiving changed completed file %s: %v", f.Local, err)
+		}
+	}
 	search, err = second.NewSearch(SearchRequest{Query: "fixture album"})
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +283,23 @@ func TestTransferPersistsCompletedFilesAndResumesAfterRestart(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(newFolder, newJob.Directory, newJob.Files[0].Local))
 	if err != nil || !bytes.Equal(data, content) {
 		t.Fatalf("new download did not land in the saved folder: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second = nil
+	third, err := Open(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	archived, err = third.Job(job.ID)
+	if err != nil || !archived.Archived || archived.Status != "completed" {
+		t.Fatalf("archive was not persisted: %+v, %v", archived, err)
+	}
+	newJob, err = third.Job(newJob.ID)
+	if err != nil || newJob.Archived {
+		t.Fatalf("new download was archived: %+v, %v", newJob, err)
 	}
 }
 func TestNamesAreLocal(t *testing.T) {

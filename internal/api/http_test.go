@@ -297,6 +297,24 @@ func TestSearchQueueAndLidarrConnection(t *testing.T) {
 	eventually(t, func() bool {
 		return result[app.Job](t, call(t, h, "GET", transfer, nil, 200, admin)).Status == "completed"
 	})
+	type transferPage struct {
+		Items  []app.Job      `json:"items"`
+		Counts map[string]int `json:"counts"`
+	}
+	current := result[transferPage](t, call(t, h, "GET", "/api/v1/transfers?group=all", nil, 200, admin))
+	if len(current.Items) != 1 || current.Counts["completed"] != 1 {
+		t.Fatalf("completed transfer missing from current list: %+v", current)
+	}
+	cleared := result[map[string]int](t, call(t, h, "POST", "/api/v1/transfers/clear-completed", nil, 200, admin))
+	if cleared["cleared"] != 1 {
+		t.Fatalf("clear completed: %+v", cleared)
+	}
+	current = result[transferPage](t, call(t, h, "GET", "/api/v1/transfers?group=all", nil, 200, admin))
+	history := result[transferPage](t, call(t, h, "GET", "/api/v1/transfers?group=history", nil, 200, admin))
+	if len(current.Items) != 0 || len(history.Items) != 1 || !history.Items[0].Archived || history.Items[0].Status != "completed" {
+		t.Fatalf("transfer history: current=%+v history=%+v", current, history)
+	}
+	call(t, h, "GET", "/api/v1/transfers/uploads", nil, 200, admin)
 	call(t, h, "GET", transfer+"/lidarr", nil, 404, admin)
 }
 

@@ -183,6 +183,48 @@ func (c *Client) receiveFile(user string, conn net.Conn) bool {
 
 type upload struct{ user, path string }
 
+type UploadTransfer struct {
+	ID            string    `json:"id"`
+	Peer          string    `json:"peer"`
+	Path          string    `json:"path"`
+	Size          int64     `json:"size"`
+	Bytes         int64     `json:"uploaded_bytes"`
+	Rate          int64     `json:"bytes_per_second"`
+	Status        string    `json:"status"`
+	Created       time.Time `json:"created_at"`
+	Updated       time.Time `json:"updated_at"`
+	QueuePosition int       `json:"queue_position,omitempty"`
+}
+
+type uploadTransfer struct {
+	key       upload
+	info      UploadTransfer
+	cancel    context.CancelFunc
+	rateAt    time.Time
+	rateBytes int64
+}
+
+// Uploads returns a snapshot of the outgoing work, including the local queue.
+func (c *Client) Uploads() []UploadTransfer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]UploadTransfer, 0, len(c.activeUploads)+len(c.uploadQueue))
+	for _, u := range c.activeUploads {
+		v := u.info
+		if time.Since(v.Updated) > 2*time.Second {
+			v.Rate = 0
+		}
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b UploadTransfer) int { return b.Created.Compare(a.Created) })
+	for i, u := range c.uploadQueue {
+		v := u.info
+		v.QueuePosition = i + 1
+		out = append(out, v)
+	}
+	return out
+}
+
 func (c *Client) SetTransferPolicy(policy TransferPolicy) {
 	c.socketMu.Lock()
 	c.maxConnections = policy.MaxConnections
@@ -192,8 +234,8 @@ func (c *Client) SetTransferPolicy(policy TransferPolicy) {
 	defer c.mu.Unlock()
 	c.uploadSlots, c.uploadsAllowed = policy.UploadSlots, policy.Allowed
 	if !policy.Allowed || policy.UploadSlots == 0 {
-		for _, stop := range c.activeUploads {
-			stop()
+		for _, u := range c.activeUploads {
+			u.cancel()
 		}
 	}
 	c.scheduleUploads()
@@ -217,45 +259,59 @@ func (c *Client) addUpload(user, path string) string {
 	if c.hooks.OpenShare == nil {
 		return "File not shared"
 	}
-	f, _, err := c.hooks.OpenShare(path)
+	f, size, err := c.hooks.OpenShare(path)
 	if err != nil {
 		return "File not shared"
 	}
 	f.Close()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	added := false
+	defer func() {
+		c.mu.Unlock()
+		if added {
+			c.changed()
+		}
+	}()
 	if c.uploadSlots == 0 {
 		return "File not shared"
 	}
 	for _, u := range c.uploadQueue {
-		if u.user == user && u.path == path {
+		if u.key.user == user && u.key.path == path {
 			return ""
 		}
 	}
 	if len(c.uploadQueue) >= 64 {
 		return "Upload queue full"
 	}
-	c.uploadQueue = append(c.uploadQueue, upload{user, path})
+	c.nextUpload++
+	now := time.Now().UTC()
+	c.uploadQueue = append(c.uploadQueue, &uploadTransfer{key: upload{user, path}, info: UploadTransfer{
+		ID: "upload-" + strconv.FormatUint(c.nextUpload, 10), Peer: user, Path: path, Size: size,
+		Status: "queued", Created: now, Updated: now,
+	}})
+	added = true
 	c.scheduleUploads()
 	return ""
 }
 func (c *Client) scheduleUploads() {
 	for c.ctx.Err() == nil && c.uploadsAllowed && c.status.Uploads < c.uploadSlots && len(c.uploadQueue) > 0 {
-		i := slices.IndexFunc(c.uploadQueue, func(u upload) bool { return c.activeUploads[u] == nil })
+		i := slices.IndexFunc(c.uploadQueue, func(u *uploadTransfer) bool { return c.activeUploads[u.key] == nil })
 		if i < 0 {
 			return
 		}
 		u := c.uploadQueue[i]
 		c.uploadQueue = slices.Delete(c.uploadQueue, i, i+1)
 		ctx, cancel := context.WithCancel(c.ctx)
-		c.activeUploads[u] = cancel
+		u.cancel = cancel
+		u.info.Status, u.info.Updated = "negotiating", time.Now().UTC()
+		c.activeUploads[u.key] = u
 		c.status.Uploads++
 		c.launch(func() {
 			defer cancel()
 			c.changed()
 			c.sendUpload(ctx, u)
 			c.mu.Lock()
-			delete(c.activeUploads, u)
+			delete(c.activeUploads, u.key)
 			c.status.Uploads--
 			c.scheduleUploads()
 			c.mu.Unlock()
@@ -271,7 +327,7 @@ func (c *Client) queuePosition(p *peer, d *protocol.Decoder) {
 	c.mu.Lock()
 	var pos uint32
 	for i, u := range c.uploadQueue {
-		if u.user == p.name && u.path == path {
+		if u.key.user == p.name && u.key.path == path {
 			pos = uint32(i + 1)
 			break
 		}
@@ -284,21 +340,24 @@ func (c *Client) queuePosition(p *peer, d *protocol.Decoder) {
 		_ = p.send(false, 44, b)
 	}
 }
-func (c *Client) sendUpload(ctx context.Context, u upload) {
+func (c *Client) sendUpload(ctx context.Context, u *uploadTransfer) {
 	if ctx.Err() != nil {
 		return
 	}
-	f, size, err := c.hooks.OpenShare(u.path)
+	f, size, err := c.hooks.OpenShare(u.key.path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	p, err := c.control(ctx, u.user)
+	c.mu.Lock()
+	u.info.Size = size
+	c.mu.Unlock()
+	p, err := c.control(ctx, u.key.user)
 	if err != nil {
 		return
 	}
 	t := newToken()
-	key := transferToken{u.user, t}
+	key := transferToken{u.key.user, t}
 	reply := make(chan bool, 1)
 	c.mu.Lock()
 	c.uploadReplies[key] = reply
@@ -307,7 +366,7 @@ func (c *Client) sendUpload(ctx context.Context, u upload) {
 	var b protocol.Encoder
 	b.U32(1)
 	b.U32(t)
-	b.String(u.path)
+	b.String(u.key.path)
 	b.U64(uint64(size))
 	if p.send(false, 40, b) != nil {
 		return
@@ -322,7 +381,7 @@ func (c *Client) sendUpload(ctx context.Context, u upload) {
 	case <-time.After(15 * time.Second):
 		return
 	}
-	conn, err := c.openPeer(ctx, u.user, "F")
+	conn, err := c.openPeer(ctx, u.key.user, "F")
 	if err != nil {
 		return
 	}
@@ -345,9 +404,49 @@ func (c *Client) sendUpload(ctx context.Context, u upload) {
 	if _, err = f.Seek(int64(offset), io.SeekStart); err != nil {
 		return
 	}
-	if _, err = io.CopyN(c.uploadRate.Writer(ctx, idleWriter{conn}), f, size-int64(offset)); err != nil {
+	c.mu.Lock()
+	u.info.Status, u.info.Bytes, u.info.Updated = "transferring", int64(offset), time.Now().UTC()
+	u.rateAt, u.rateBytes = u.info.Updated, int64(offset)
+	c.mu.Unlock()
+	c.changed()
+	w := uploadWriter{Writer: idleWriter{conn}, progress: func(n int) { c.uploadProgress(u, n) }}
+	if _, err = io.CopyN(c.uploadRate.Writer(ctx, w), f, size-int64(offset)); err != nil {
 		return
 	}
+	c.mu.Lock()
+	u.info.Status, u.info.Rate, u.info.Updated = "verifying", 0, time.Now().UTC()
+	c.mu.Unlock()
+	c.changed()
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	_, _ = conn.Read(h[:1])
+}
+
+type uploadWriter struct {
+	io.Writer
+	progress func(int)
+}
+
+func (w uploadWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		w.progress(n)
+	}
+	return n, err
+}
+
+func (c *Client) uploadProgress(u *uploadTransfer, n int) {
+	c.mu.Lock()
+	now := time.Now().UTC()
+	u.info.Bytes += int64(n)
+	u.info.Updated = now
+	elapsed := now.Sub(u.rateAt)
+	updated := elapsed >= 500*time.Millisecond
+	if updated {
+		u.info.Rate = int64(float64(u.info.Bytes-u.rateBytes) / elapsed.Seconds())
+		u.rateAt, u.rateBytes = now, u.info.Bytes
+	}
+	c.mu.Unlock()
+	if updated {
+		c.changed()
+	}
 }

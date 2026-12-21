@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"soulseekarr/internal/app"
+	"soulseekarr/internal/engine"
 )
 
 type check struct {
@@ -26,6 +27,10 @@ type check struct {
 }
 type snapshot struct {
 	downloadFolder string
+	soulseek       engine.Status
+	shareCount     int
+	shareScanning  bool
+	shareScanAt    time.Time
 	Observed       time.Time `json:"observed_at"`
 	Version        string    `json:"version"`
 	Platform       string    `json:"platform"`
@@ -53,21 +58,36 @@ type checkRun struct {
 	Result    *snapshot  `json:"result,omitempty"`
 }
 
+func transferGroup(j app.Job) string {
+	switch j.Status {
+	case "negotiating", "transferring", "verifying":
+		return "active"
+	case "remote_queued":
+		if slices.ContainsFunc(j.Files, func(f app.JobFile) bool { return f.Status == "completed" }) {
+			return "active"
+		}
+	case "failed":
+		return "needs_attention"
+	case "completed":
+		if j.Archived {
+			return "history"
+		}
+		return "completed"
+	case "canceled":
+		return "history"
+	}
+	return "queued"
+}
+
 func transferCounts(jobs []app.Job) counts {
 	var c counts
 	for _, j := range jobs {
-		switch j.Status {
-		case "negotiating", "transferring", "verifying":
+		switch transferGroup(j) {
+		case "active":
 			c.Active++
-		case "remote_queued":
-			if slices.ContainsFunc(j.Files, func(f app.JobFile) bool { return f.Status == "completed" }) {
-				c.Active++
-			} else {
-				c.Queued++
-			}
-		case "queued", "paused", "retry_wait":
+		case "queued":
 			c.Queued++
-		case "failed":
+		case "needs_attention":
 			c.Attention++
 		}
 		for _, f := range j.Files {
@@ -80,7 +100,7 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 	now := time.Now().UTC()
 	jobs := s.app.Jobs()
 	ss := s.app.Network.Status()
-	o := snapshot{Observed: now, Version: s.version, Platform: runtime.GOOS + "/" + runtime.GOARCH, Transfers: transferCounts(jobs), Issues: []issue{}, downloadFolder: s.app.DownloadFolder()}
+	o := snapshot{Observed: now, Version: s.version, Platform: runtime.GOOS + "/" + runtime.GOARCH, Transfers: transferCounts(jobs), Issues: []issue{}, downloadFolder: s.app.DownloadFolder(), soulseek: ss}
 	add := func(n, state, code, msg string) *check {
 		c := check{Name: n, Status: state, Code: code, Message: msg, Checked: &now}
 		o.Checks = append(o.Checks, c)
@@ -106,7 +126,7 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 	} else {
 		add("peer_listener", "not_configured", "inactive", "No peer socket is listening.")
 	}
-	add("peer_reachability", "unknown", "unverified", "External peer reachability has not been measured.").Checked = nil
+	o.Checks = append(o.Checks, s.peerReachability(ss, probe))
 	if probe {
 		for _, role := range []struct{ name, path string }{{"database_storage", filepath.Dir(s.app.Config.Storage.Database)}, {"download_storage", o.downloadFolder}, {"partial_storage", s.app.IncompleteFolder()}} {
 			f, err := os.CreateTemp(role.path, ".soulseekarr-check-*")
@@ -140,6 +160,13 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 		add("download_storage", "unknown", "unchecked", "Run setup checks to verify storage access.").Checked = nil
 	}
 	scanning, roots, _ := s.app.Shares()
+	o.shareScanning = scanning
+	for _, root := range roots {
+		o.shareCount += root.Count
+		if root.Checked != nil && root.Checked.After(o.shareScanAt) {
+			o.shareScanAt = *root.Checked
+		}
+	}
 	switch {
 	case scanning:
 		add("share_index", "warning", "scanning", "The share scan is running.")
@@ -155,6 +182,8 @@ func (s *Server) checkSnapshot(probe bool) snapshot {
 		}
 		add("share_index", state, code, msg)
 	}
+	o.Checks = append(o.Checks, s.sharePublication(ss, scanning, o.shareCount, probe),
+		s.shareDiscoverability(s.app.Network.Status(), scanning, o.shareCount, time.Now().UTC()))
 	lidarr := s.lidarr.current()
 	if lidarr.URL == "" || lidarr.Key == "" {
 		add("lidarr_path", "not_configured", "not_configured", "No Lidarr integration is configured.")
@@ -184,8 +213,12 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	s.checks.mu.Unlock()
 	now := s.checkSnapshot(false)
 	now.Checks = append([]check(nil), now.Checks...)
+	sameSession := sameSoulseekSession(now.soulseek, x.soulseek)
 	for i := 0; i < len(now.Checks); i++ {
-		if (now.Checks[i].Name == "download_storage" && now.downloadFolder == x.downloadFolder) || now.Checks[i].Name == "lidarr_connection" {
+		name := now.Checks[i].Name
+		if (name == "download_storage" && now.downloadFolder == x.downloadFolder) || name == "lidarr_connection" ||
+			(name == "peer_reachability" && sameSession) ||
+			(name == "share_publication" && sameSession && !now.shareScanning && !x.shareScanning && now.shareCount == x.shareCount && now.shareScanAt.Equal(x.shareScanAt)) {
 			for _, old := range x.Checks {
 				if old.Name == now.Checks[i].Name && old.Checked != nil {
 					now.Checks[i] = old

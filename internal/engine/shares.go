@@ -227,7 +227,10 @@ func (c *Client) sendShares(p *peer, folder *string, t uint32, path string) {
 }
 
 func (c *Client) answerSearch(user string, t uint32, query string) {
-	if c.hooks.Shares == nil || user == "" || user == c.opts.Username || len(user) > 64 || len(query) > 512 {
+	c.mu.Lock()
+	username, server, revision := c.opts.Username, c.server, c.shareRevision
+	c.mu.Unlock()
+	if c.hooks.Shares == nil || user == "" || user == username || len(user) > 64 || len(query) > 512 {
 		return
 	}
 	if !c.limit() {
@@ -264,7 +267,7 @@ func (c *Client) answerSearch(user string, t uint32, query string) {
 			return
 		}
 		var b protocol.Encoder
-		b.String(c.opts.Username)
+		b.String(username)
 		b.U32(t)
 		b.Files(files)
 		if free {
@@ -277,7 +280,19 @@ func (c *Client) answerSearch(user string, t uint32, query string) {
 		b.U32(0)
 		b.U32(0)
 		if data, err := protocol.Zip(b); err == nil {
-			_ = p.send(false, 9, data)
+			if p.send(false, 9, data) == nil {
+				now := time.Now().UTC()
+				c.mu.Lock()
+				first := false
+				if c.server == server && server != nil && c.shareRevision == revision {
+					first = c.status.LastShareSearch == nil
+					c.status.LastShareSearch = &now
+				}
+				c.mu.Unlock()
+				if first {
+					c.changed()
+				}
+			}
 		}
 	})
 }

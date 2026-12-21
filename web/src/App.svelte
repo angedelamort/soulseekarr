@@ -8,7 +8,7 @@
   import BrowsePeers from './BrowsePeers.svelte'
   import ShareFolders from './ShareFolders.svelte'
   import { api, setCSRF, RequestError, bytes, title, transferFileURL } from './model'
-  import type { Status, ShareView, Snapshot, Job, BrowseTarget, PlayerTrack, StorageSettings } from './model'
+  import type { Status, ShareView, Snapshot, BrowseTarget, PlayerTrack, StorageSettings } from './model'
 
   type Section = 'Search' | 'Transfers' | 'Browse' | 'Shares' | 'Chat' | 'Settings'
   const sections: Section[] = ['Search', 'Transfers', 'Browse', 'Shares', 'Chat', 'Settings']
@@ -161,7 +161,10 @@
     }
   }
   async function refreshAccess() { auth = 'loading'; setCSRF(''); await init() }
-  async function viewJob(j: Job) { location.hash = 'transfers/' + j.id }
+  function viewJob(id: string) {
+    selectedJob = id
+    location.hash = id ? 'transfers/' + id : 'transfers'
+  }
 </script>
 
 {#snippet notifyButton(variant: string)}
@@ -202,7 +205,7 @@
         {@render notifyButton('notify-sidebar')}
       </div>
     </aside>
-    <main class="workspace">
+    <main class="workspace" class:transfers-workspace={section === 'Transfers'}>
       <h1 class="sr-only">{section}</h1>
       <header class="top">
         <div class="row page-tools">
@@ -253,7 +256,7 @@
         {#if status?.transfer_window?.scheduled && !status.transfer_window.allowed}
           <div class="panel schedule-notice row spread wrap"><span><strong>Paused by weekly schedule</strong> <small>Queued downloads wait for an allowed hour.</small></span><a href="#settings/schedule">Edit schedule</a></div>
         {/if}
-        <Transfers {selectedJob} {revision} {showError} {notify} {find} open={viewJob} onPlay={playTrack} />
+        <Transfers {selectedJob} {revision} {showError} {notify} {find} select={viewJob} onPlay={playTrack} />
       {:else if section === 'Shares'}
         <div class="stack share-page">
           <ShareFolders view={shares} demo={status?.session.state === 'demo'} {notify} {showError} onSaved={loadShares} />

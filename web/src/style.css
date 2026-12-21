@@ -170,21 +170,123 @@ label.destination { display: flex; align-items: center; gap: 8px; }
 .notice-link { display: block; padding-block: 10px; border-bottom: 1px solid var(--line); }
 .alert { color: #ffd7b2; background: #32261f; border: 1px solid #674937; border-radius: 7px; padding: 8px 11px; margin: 4px 0 12px; }
 .alert .icon-button { min-height: 28px; width: 28px; }
-.transfer-layout { display: grid; gap: 12px; }
-.transfer-layout.with-detail { grid-template-columns: minmax(0,1.55fr) minmax(270px,1fr); }
-.transfer-list { container-type: inline-size; }
-.transfer-list .result-head { padding: 11px 14px; }
-.job-row { display: grid; grid-template-columns: minmax(95px,1.15fr) minmax(110px,1fr) auto; align-items: center; padding: 13px; gap: 11px; border-top: 1px solid var(--line); }
-.job-state { display: grid; gap: 4px; }
-.job-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
-@container (max-width: 550px) {
-  .job-row { grid-template-columns: minmax(0,1fr); gap: 8px; }
+.transfers-workspace { display: flex; flex-direction: column; height: 100dvh; min-height: 460px; padding-bottom: 22px; }
+.transfers-workspace:has(.mini-player) { padding-bottom: 105px; }
+.transfer-page { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.transfer-tabs { flex: none; margin: 0 0 10px; gap: 8px; }
+.transfer-filters { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.transfer-filters .segments { max-width: 100%; overflow-x: auto; }
+.history-toggle.current { background: #2b2f37; border-color: #51505a; color: var(--amber); }
+.clear-completed { color: var(--muted); }
+.clear-completed:not(:disabled):hover { color: var(--text); }
+.transfer-layout { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-rows: minmax(0,1fr); gap: 10px; }
+.transfer-layout.with-detail { grid-template-rows: minmax(120px,1fr) 10px minmax(210px,min(var(--transfer-detail-size,42%),calc(100% - 130px))); gap: 0; }
+.transfer-resize { display: grid; place-items: center; cursor: row-resize; touch-action: none; }
+.transfer-resize::after { content: ''; width: 36px; height: 3px; border-radius: 3px; background: #454952; }
+.transfer-resize:hover::after, .transfer-resize:focus-visible::after { background: var(--amber); }
+.transfer-list { container-type: inline-size; display: grid; grid-template-rows: minmax(0,1fr) auto; overflow: hidden; min-height: 0; }
+.transfer-table-scroll, .transfer-content-scroll { min-height: 0; min-width: 0; overflow: auto; }
+.transfer-table, .transfer-content-table { width: 100%; table-layout: fixed; border-spacing: 0; font-size: .91rem; }
+.transfer-table th, .transfer-content-table th { position: sticky; top: 0; z-index: 1; text-align: left; font-size: .8rem; font-weight: 650; color: var(--muted); background: #252930; padding: 10px 9px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.transfer-table td, .transfer-content-table td { vertical-align: middle; padding: 5px 9px; border-bottom: 1px solid #2b2f37; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-table tbody tr:nth-child(even), .transfer-content-table tbody tr:nth-child(even) { background: #20232a; }
+.transfer-table .job-row { height: 38px; }
+.transfer-table .job-row { cursor: pointer; }
+.transfer-table .job-row:hover { background: #292d34; }
+.transfer-table .job-row.selected-row td:first-child { box-shadow: inset 3px 0 var(--amber); }
+.transfer-table .name-cell { font-size: inherit; }
+.transfer-table .name-cell strong { font-weight: 580; }
+.transfer-table .name-cell:hover { text-decoration: none; color: var(--amber); }
+.transfer-table .name-cell .transfer-mobile-meta { display: none; }
+.transfer-size { width: 86px; }
+.transfer-progress-col { width: 135px; }
+.transfer-state-col { width: 164px; }
+.transfer-peer { width: 110px; }
+.transfer-files { width: 66px; }
+.transfer-rate { width: 100px; }
+.transfer-eta { width: 70px; }
+.transfer-date { width: 158px; }
+.transfer-actions-col { width: 174px; }
+.job-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+.job-actions button { min-height: 28px; border-radius: 5px; padding: 0 7px; font-size: .85rem; }
+.job-actions .icon-button { width: 28px; padding: 0; color: var(--amber); }
+.transfer-status { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); white-space: nowrap; min-width: 0; max-width: 100%; }
+.transfer-status svg { flex-shrink: 0; }
+.transfer-status span { overflow: hidden; text-overflow: ellipsis; }
+.transfer-status[data-status="transferring"], .transfer-status[data-status="completed"] { color: var(--mint); }
+.transfer-status[data-status="failed"] { color: #f2a18f; }
+.transfer-status[data-status="retry_wait"], .transfer-status[data-status="remote_queued"], .transfer-status[data-status="negotiating"] { color: var(--amber); }
+.transfer-progress { display: grid; grid-template-columns: minmax(0,1fr) 46px; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; font-size: .81rem; }
+.transfer-progress span { text-align: right; color: var(--muted); }
+.transfer-progress progress { height: 8px; margin: 0; }
+.transfer-progress.complete progress { accent-color: var(--mint); }
+.transfer-progress.complete progress::-webkit-progress-value { background: var(--mint); }
+.transfer-list-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); color: var(--muted); background: #191c21; font-size: .82rem; padding: 7px 10px; }
+.transfer-empty { min-height: 180px; }
+.transfer-detail { display: grid; grid-template-rows: auto minmax(0,1fr); min-width: 0; min-height: 0; overflow: hidden; }
+.transfer-detail-bar { display: flex; align-items: center; gap: 12px; min-width: 0; background: #20232a; border-bottom: 1px solid var(--line); padding: 0 8px; }
+.transfer-detail-tabs { display: flex; align-items: stretch; flex: none; align-self: stretch; }
+.transfer-detail-tabs button { padding: 0 12px; border: 0; border-radius: 0; background: transparent; border-bottom: 2px solid transparent; color: var(--muted); min-height: 38px; font-size: .92rem; }
+.transfer-detail-tabs button.current { border-color: var(--amber); color: var(--amber); background: #302a21; }
+.transfer-detail-title { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-weight: 600; font-size: .9rem; }
+.transfer-detail-bar .icon-button { width: 30px; min-height: 30px; height: 30px; }
+.transfer-detail-body { min-width: 0; min-height: 0; overflow: auto; }
+.transfer-general { padding: 12px 15px; display: grid; align-content: start; gap: 12px; }
+.transfer-detail-progress { display: grid; gap: 5px; font-size: .9rem; }
+.transfer-detail-progress .transfer-progress { grid-template-columns: minmax(0,1fr) 46px; }
+.transfer-detail-progress .transfer-progress progress { height: 9px; }
+.transfer-facts { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.5fr); gap: 18px; }
+.transfer-facts > div { min-width: 0; }
+.transfer-facts h3 { font-size: .91rem; font-weight: 650; margin: 0 0 9px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.transfer-facts dl { display: grid; grid-template-columns: minmax(84px,.8fr) minmax(0,1.25fr); gap: 6px 10px; margin: 0; font-size: .88rem; }
+.transfer-facts dt { color: var(--muted); }
+.transfer-facts dd { margin: 0; overflow-wrap: anywhere; }
+.transfer-error { margin: 0; }
+.transfer-content { display: grid; grid-template-rows: auto minmax(0,1fr); }
+.transfer-content-toolbar { padding: 7px 12px; color: var(--muted); font-size: .88rem; }
+.transfer-content-toolbar select { min-height: 30px; font-size: .86rem; }
+.transfer-content-table { min-width: 780px; }
+.transfer-content-table .content-size { width: 90px; }
+.transfer-content-table .content-progress { width: 150px; }
+.transfer-content-table .content-state { width: 140px; }
+.transfer-content-table .content-rate { width: 100px; }
+.transfer-content-table .content-actions { width: 120px; }
+.content-file-name { display: flex; align-items: center; gap: 7px; }
+.content-file-name svg { flex-shrink: 0; color: var(--muted); }
+.content-file-name strong { overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
+.content-file.downloaded .content-file-name svg { color: var(--mint); }
+.content-file small { display: block; white-space: normal; }
+.content-file .file-error { color: #f2a18f; margin-left: 22px; }
+.transfer-content-table .content-empty { text-align: center; padding: 14px; }
+@container (max-width: 1450px) {
+  .transfer-date { display: none; }
+}
+@container (max-width: 1150px) {
+  .transfer-eta, .transfer-files { display: none; }
+  .transfer-actions-col { width: 164px; }
+  .transfer-state-col { width: 152px; }
+}
+@container (max-width: 860px) {
+  .transfer-rate, .transfer-peer, .transfer-size { display: none; }
+  .transfer-table .name-cell .transfer-mobile-meta { display: block; }
+}
+@container (max-width: 620px) {
+  .transfer-table, .transfer-table tbody { display: block; }
+  .transfer-table thead { display: none; }
+  .transfer-table .job-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); height: auto; gap: 6px 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .transfer-table .job-row td { padding: 0; border: 0; width: auto; }
+  .transfer-table .job-row.selected-row { box-shadow: inset 3px 0 var(--amber); }
+  .transfer-table .job-row.selected-row td:first-child { box-shadow: none; }
+  .transfer-table .transfer-name, .transfer-table .transfer-actions-col { grid-column: 1 / -1; }
+  .transfer-table .transfer-actions-col:has(.job-actions:empty) { display: none; }
+  .transfer-table .transfer-state-col { grid-column: 1; grid-row: 2; }
+  .transfer-table .transfer-progress-col { grid-column: 2; grid-row: 2; }
+  .job-actions button { min-height: 34px; padding-inline: 10px; }
 }
 progress { width: 100%; height: 6px; border: 0; border-radius: 12px; accent-color: var(--amber); background: #41444c; }
 progress::-webkit-progress-bar { background: #41444c; border-radius: 12px; }
 progress::-webkit-progress-value { background: var(--amber); border-radius: 12px; }
-.detail, .settings-card { align-self: start; padding: 16px; }
-.detail > p { margin: 5px 0 10px; }
+.settings-card { align-self: start; padding: 16px; }
 .file-list, .checks { list-style: none; margin: 0; padding: 0; }
 .file-list li, .checks li, .browse-row { display: flex; align-items: center; padding: 9px 0; gap: 8px; border-top: 1px solid var(--line); min-width: 0; }
 .file-list li svg { color: var(--muted); flex: 0 0 auto; }
@@ -361,8 +463,26 @@ label.browse-find-field:focus-within { border-color: var(--amber); }
   .top { margin-bottom: 14px; }
   .queuebar { bottom: 62px; left: 8px; right: 8px; }
   .results { max-height: none; }
-  .transfer-layout.with-detail { grid-template-columns: 1fr; }
-  .transfer-layout.with-detail .detail { order: -1; }
+  .transfers-workspace { height: auto; min-height: 100dvh; padding-bottom: 130px; }
+  .transfers-workspace:has(.mini-player) { padding-bottom: 190px; }
+  .transfer-layout, .transfer-layout.with-detail { grid-template-rows: auto; gap: 10px; }
+  .transfer-resize { display: none; }
+  .transfer-list { min-height: 230px; max-height: 55dvh; }
+  .transfer-detail { min-height: 300px; max-height: 70dvh; }
+  .transfer-facts { grid-template-columns: minmax(0,1fr); }
+  .transfer-detail-bar { flex-wrap: wrap; gap: 4px; }
+  .transfer-detail-title { order: 3; flex-basis: 100%; padding: 4px 4px 8px; }
+  .transfer-detail-bar .icon-button { margin-left: auto; }
+  .transfer-content-table, .transfer-content-table tbody { display: block; min-width: 0; }
+  .transfer-content-table thead { display: none; }
+  .transfer-content-table .content-file { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px 10px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .transfer-content-table .content-file td { padding: 0; border: 0; width: auto; }
+  .transfer-content-table .content-name, .transfer-content-table .content-actions { grid-column: 1 / -1; }
+  .transfer-content-table .content-state { grid-column: 1; grid-row: 2; }
+  .transfer-content-table .content-progress { grid-column: 2; grid-row: 2; }
+  .transfer-content-table .content-actions:has(.job-actions:empty) { display: none; }
+  .transfer-content-table .content-rate { text-align: right; }
+  .transfer-content-table .content-empty { display: block; }
 }
 @media (max-width: 620px) {
   .settings-nav a { padding: 0 9px; }

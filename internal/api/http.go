@@ -88,6 +88,11 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	op("POST /api/v1/browse/{id}/folder", s.expandBrowse)
 	op("POST /api/v1/transfers", s.queue)
 	op("GET /api/v1/transfers", s.transfers)
+	op("GET /api/v1/transfers/uploads", s.uploads)
+	op("POST /api/v1/transfers/clear-completed", func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.app.ClearCompleted()
+		respond(w, r, 200, map[string]int{"cleared": n}, err)
+	})
 	op("GET /api/v1/transfers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.app.Job(r.PathValue("id"))
 		respond(w, r, 200, v, e)
@@ -301,6 +306,31 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 func (s *Server) transfers(w http.ResponseWriter, r *http.Request) {
 	jobs := s.app.Jobs()
 	q := r.URL.Query()
+	group := q.Get("group")
+	counts := transferGroupCounts(jobs, len(s.outgoingTransfers()))
+	if _, ok := counts[group]; group != "" && (!ok || group == "outgoing") {
+		fail(w, r, app.ErrInvalid)
+		return
+	}
+	cursor := q.Get("cursor")
+	start := 0
+	found := cursor == ""
+	filtered := jobs[:0]
+	for _, j := range jobs {
+		g := transferGroup(j)
+		if group == "" || group == g || (group == "all" && g != "history") {
+			filtered = append(filtered, j)
+		}
+		if j.ID == cursor {
+			start = len(filtered)
+			found = true
+		}
+	}
+	if !found {
+		fail(w, r, app.ErrMissing)
+		return
+	}
+	jobs = filtered
 	limit := 100
 	if q.Has("limit") {
 		n, e := strconv.Atoi(q.Get("limit"))
@@ -310,26 +340,40 @@ func (s *Server) transfers(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	start := 0
-	if cursor := q.Get("cursor"); cursor != "" {
-		start = -1
-		for i, j := range jobs {
-			if j.ID == cursor {
-				start = i + 1
-				break
-			}
-		}
-		if start < 0 {
-			fail(w, r, app.ErrMissing)
-			return
-		}
-	}
 	end := min(start+limit, len(jobs))
 	next := ""
 	if end < len(jobs) {
 		next = jobs[end-1].ID
 	}
-	jsonOut(w, 200, map[string]any{"items": jobs[start:end], "next_cursor": next, "total": len(jobs)})
+	jsonOut(w, 200, map[string]any{"items": jobs[start:end], "next_cursor": next, "total": len(jobs), "counts": counts})
+}
+
+func transferGroupCounts(jobs []app.Job, outgoing int) map[string]int {
+	counts := map[string]int{"all": 0, "active": 0, "queued": 0, "completed": 0, "needs_attention": 0, "history": 0, "outgoing": outgoing}
+	for _, j := range jobs {
+		group := transferGroup(j)
+		counts[group]++
+		if group != "history" {
+			counts["all"]++
+		}
+	}
+	return counts
+}
+
+func (s *Server) outgoingTransfers() []engine.UploadTransfer {
+	if network, ok := s.app.Network.(interface {
+		Uploads() []engine.UploadTransfer
+	}); ok {
+		if uploads := network.Uploads(); uploads != nil {
+			return uploads
+		}
+	}
+	return []engine.UploadTransfer{}
+}
+
+func (s *Server) uploads(w http.ResponseWriter, r *http.Request) {
+	items := s.outgoingTransfers()
+	jsonOut(w, 200, map[string]any{"items": items, "counts": transferGroupCounts(s.app.Jobs(), len(items))})
 }
 func (s *Server) shares(w http.ResponseWriter, r *http.Request) {
 	scanning, roots, preview := s.app.Shares()

@@ -7,12 +7,14 @@ Use a **Diagnostics only** API key to check the Synology from another machine. A
 | Area | Diagnostic information |
 | --- | --- |
 | Service | App version, build platform, and whether local services are ready. |
-| Soulseek | Sign-in state, last successful connection, listening port and listener state. External peer reachability stays **Unknown** until verified. |
-| Storage and shares | Read or write access required by each configured role, available bytes, and the configured free-space reserve. Share checks include the last scan status. |
+| Soulseek | Sign-in state, last successful connection, listening port and listener state. Run checks to test external reachability using Soulseek's official port checker. |
+| Storage and shares | Read or write access required by each configured role, available bytes, and the configured free-space reserve. Share checks include scan status, the share counts reported by Soulseek, and the last successful response to a matching peer search during the current session. |
 | Transfers and imports | Active, queued, and needs-attention counts, with recent sanitized failure summaries and a suggested action when available. |
 | Lidarr | Connection, completed-download visibility, and library root checks when a connection is configured. |
 
 Results include a check time and distinguish **Passed**, **Warning**, **Failed**, **Unknown**, and **Not configured**. A finished diagnostics run can contain failed checks. Use an **Unknown** state if the daemon lacks evidence, including for a path on a remote service that cannot be checked safely.
+
+The official [Soulseek port test](http://tools.slsknet.org/porttest.php) uses HTTP and receives the listening port. The daemon checks that the returned IP address matches the address of its Soulseek session and retains the result for that session. Share publication compares the server's file and folder statistics with the indexed counts. Share discoverability passes when a matching search response is sent to another user. An actual completed upload requires a separate transfer.
 
 ## API
 

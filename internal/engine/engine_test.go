@@ -98,6 +98,7 @@ func (s *fixtureServer) serve(conn net.Conn) {
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.users, name); s.mu.Unlock() }()
 	conn.SetReadDeadline(time.Time{})
+	var published ShareCounts
 	for {
 		code, b, err = protocol.Read(conn, false)
 		if err != nil {
@@ -151,6 +152,20 @@ func (s *fixtureServer) serve(conn net.Conn) {
 				out.String(q)
 				_ = target.send(false, 93, out)
 			}
+		case 35:
+			published = ShareCounts{Folders: d.U32(), Files: d.U32()}
+		case 36:
+			if d.String() != name {
+				continue
+			}
+			var out protocol.Encoder
+			out.String(name)
+			out.U32(0)
+			out.U32(0)
+			out.U32(0)
+			out.U32(published.Files)
+			out.U32(published.Folders)
+			_ = w.send(false, 36, out)
 		}
 	}
 }
@@ -270,6 +285,10 @@ func TestUploadWindowAndConnectionCapacity(t *testing.T) {
 	if c.Status().Uploads != 0 || len(c.uploadQueue) != 1 {
 		t.Fatal("upload started in a closed window")
 	}
+	queued := c.Uploads()
+	if len(queued) != 1 || queued[0].Peer != "listener" || queued[0].Path != "share\\music.flac" || queued[0].Status != "queued" || queued[0].QueuePosition != 1 {
+		t.Fatalf("unexpected upload queue snapshot: %+v", queued)
+	}
 	policy.Allowed = true
 	c.SetTransferPolicy(policy)
 	select {
@@ -335,6 +354,7 @@ func TestNetworkSearchBrowseDownloadAndResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			sharer.Publish(1, 1)
 			sharer.Start()
 			defer sharer.Close()
 			replies := make(chan Reply, 4)
@@ -353,6 +373,10 @@ func TestNetworkSearchBrowseDownloadAndResume(t *testing.T) {
 			defer down.Close()
 			waitState(t, sharer, "connected")
 			waitState(t, down, "connected")
+			publication, err := sharer.CheckSharePublication(ctx)
+			if err != nil || publication.Indexed != (ShareCounts{Files: 1, Folders: 1}) || publication.Indexed != publication.Reported {
+				t.Fatalf("share publication: %+v, %v", publication, err)
+			}
 			if err = down.Search(1988, "Meridian"); err != nil {
 				t.Fatal(err)
 			}
@@ -364,6 +388,16 @@ func TestNetworkSearchBrowseDownloadAndResume(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("no search reply")
 			}
+			for deadline := time.Now().Add(time.Second); sharer.Status().LastShareSearch == nil && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if sharer.Status().LastShareSearch == nil {
+				t.Fatal("a successful matching search reply was not recorded")
+			}
+			sharer.Publish(1, 1)
+			if sharer.Status().LastShareSearch != nil {
+				t.Fatal("search evidence survived replacement of the share index")
+			}
 			found, err := down.Browse(ctx, "fixture_share")
 			if err != nil || len(found) != 1 || found[0] != file {
 				t.Fatalf("browse: %+v, %v", found, err)
@@ -372,7 +406,28 @@ func TestNetworkSearchBrowseDownloadAndResume(t *testing.T) {
 			if err = down.Download(ctx, "fixture_share", file, 0, partial, func(string) {}); err == nil {
 				t.Fatal("expected interrupted file")
 			}
-			if err = down.Download(ctx, "fixture_share", file, int64(partial.b.Len()), &partial.b, func(string) {}); err != nil {
+			sharer.SetTransferPolicy(TransferPolicy{Allowed: true, MaxConnections: 64, UploadSlots: 1, MaxUploadKiB: 96})
+			finished := make(chan error, 1)
+			go func() {
+				finished <- down.Download(ctx, "fixture_share", file, int64(partial.b.Len()), &partial.b, func(string) {})
+			}()
+			deadline := time.After(5 * time.Second)
+			progress := time.NewTicker(20 * time.Millisecond)
+			defer progress.Stop()
+			observed := false
+			for !observed {
+				select {
+				case <-deadline:
+					t.Fatal("outgoing progress was never reported")
+				case <-progress.C:
+					for _, u := range sharer.Uploads() {
+						if u.Status == "transferring" && u.Bytes > 13019 && u.Bytes < file.Size && u.Rate > 0 && u.Peer == "adlm_test" && u.Path == file.Path {
+							observed = true
+						}
+					}
+				}
+			}
+			if err = <-finished; err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(partial.b.Bytes(), media) {

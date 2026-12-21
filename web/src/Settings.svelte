@@ -87,6 +87,15 @@
   }
   onMount(() => { void load() })
   async function refreshChecks() { diagnostics = await api<Snapshot>('/diagnostics') }
+  let lastDiagnosticsKey = ''
+  $effect(() => {
+    if (selected !== 'diagnostics') { lastDiagnosticsKey = ''; return }
+    const session = status?.session
+    const key = [session?.state, session?.last_success_at, session?.port, session?.distributed, !!session?.last_share_search_at].join('|')
+    if (key === lastDiagnosticsKey || checking) return
+    lastDiagnosticsKey = key
+    void refreshChecks().catch(showError)
+  })
   function setSoulseek(value: SoulseekSettings) {
     soulseek = value
     soulseekUser = value.username
@@ -141,11 +150,12 @@
     checking = true
     try {
       const check = await api<{id: string}>('/diagnostics/checks', 'POST')
-      for (let i = 0; i < 45; i++) {
+      for (let i = 0; i < 100; i++) {
         const run = await api<{status: string; result: Snapshot}>('/diagnostics/checks/' + check.id)
-        if (run.status === 'completed') { diagnostics = run.result; break }
+        if (run.status === 'completed') { diagnostics = run.result; return }
         await new Promise(resolve => setTimeout(resolve, 300))
       }
+      throw new Error('The checks are still running. Open Diagnostics again to see the results.')
     } catch (e) { showError(e) }
     finally { checking = false }
   }
@@ -438,7 +448,7 @@
           <button onclick={runChecks} disabled={checking}><Icon name="refresh" size={16} />{checking ? 'Checking…' : 'Run checks'}</button>
         </header>
         <ul class="checks">{#each diagnostics?.checks || [] as c (c.name)}
-          <li><div><strong>{title(c.name)}</strong><small>{c.message}{c.free_bytes != null ? ' ' + bytes(c.free_bytes) + ' free.' : ''}</small>{#if c.action}<small>{c.action}</small>{/if}</div><span class:positive={c.status === 'passed'} class:warning={c.status === 'warning' || c.status === 'failed'}>{title(c.status)}</span></li>
+          <li><div><strong>{title(c.name)}</strong><small>{c.message}{c.free_bytes != null ? ' ' + bytes(c.free_bytes) + ' free.' : ''}</small>{#if c.action}<small>{c.action}</small>{/if}{#if c.name === 'share_discoverability' && c.last_success_at}<small>Latest search reply {new Date(c.last_success_at).toLocaleString()}</small>{:else if (c.name === 'peer_reachability' || c.name === 'share_publication') && c.checked_at}<small>Checked {new Date(c.checked_at).toLocaleString()}</small>{/if}</div><span class:positive={c.status === 'passed'} class:warning={c.status === 'warning' || c.status === 'failed'}>{title(c.status)}</span></li>
         {/each}</ul>
         {#if status}<small>Soulseekarr {status.version} · {bytes(status.heap_bytes)} heap</small>{/if}
       </section>

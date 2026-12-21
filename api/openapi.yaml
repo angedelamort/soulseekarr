@@ -201,9 +201,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
+        - name: group
+          in: query
+          description: Filter to current transfers, a transfer state, or history. Omit to include every job.
+          schema:
+            type: string
+            enum: [all, active, queued, completed, needs_attention, history]
       responses:
         '200':
-          description: Success
+          description: Transfer page and counts for each group. Completed jobs cleared into history include archived=true.
           content:
             application/json:
               schema: {}
@@ -225,6 +231,34 @@ paths:
           content:
             application/json:
               schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/uploads:
+    get:
+      operationId: listOutgoingTransfers
+      summary: List active and queued uploads of shared files
+      responses:
+        '200':
+          description: Outgoing transfer snapshots with peer, shared path, status, size, uploaded bytes, speed and queue position
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/clear-completed:
+    post:
+      operationId: clearCompletedTransfers
+      summary: Move completed jobs into history while retaining the downloaded files
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Number of newly archived jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cleared: { type: integer }
+                required: [cleared]
         default: { $ref: '#/components/responses/Error' }
   /api/v1/transfers/{id}:
     get:

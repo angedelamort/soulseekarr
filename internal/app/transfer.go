@@ -48,6 +48,7 @@ type Job struct {
 	QueuePosition  *uint32    `json:"queue_position,omitempty"`
 	Directory      string     `json:"directory"`
 	Error          string     `json:"error,omitempty"`
+	Archived       bool       `json:"archived,omitempty"`
 	Files          []JobFile  `json:"files"`
 	DownloadRoot   string     `json:"-"`
 	IncompleteRoot string     `json:"-"`
@@ -365,7 +366,12 @@ func (s *Service) Jobs() []Job {
 	for _, j := range s.jobs {
 		out = append(out, cloneJob(j))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created.Equal(out[j].Created) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Created.After(out[j].Created)
+	})
 	return out
 }
 func (s *Service) Job(id string) (Job, error) {
@@ -376,6 +382,46 @@ func (s *Service) Job(id string) (Job, error) {
 	}
 	return Job{}, ErrMissing
 }
+
+// ClearCompleted archives completed transfers while retaining their files and history.
+func (s *Service) ClearCompleted() (int, error) {
+	s.transferMu.Lock()
+	defer s.transferMu.Unlock()
+	var completed []*Job
+	for _, j := range s.jobs {
+		if j.Status == "completed" && !j.Archived {
+			completed = append(completed, j)
+		}
+	}
+	if len(completed) == 0 {
+		return 0, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, j := range completed {
+		v := *j
+		v.Archived = true
+		data, err := encodeJob(&v)
+		if err != nil {
+			return 0, err
+		}
+		if _, err = tx.Exec("UPDATE transfers SET data=? WHERE id=?", data, j.ID); err != nil {
+			return 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, j := range completed {
+		j.Archived = true
+	}
+	s.Events.Publish("transfer.updated", "", nil)
+	return len(completed), nil
+}
+
 func (s *Service) Action(id, action string) (Job, error) {
 	s.transferMu.Lock()
 	defer s.transferMu.Unlock()

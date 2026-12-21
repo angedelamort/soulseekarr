@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import type { Job } from '../src/model'
+import type { Job, Upload } from '../src/model'
 
 test.afterEach(async ({ page }) => {
   const session = await page.request.get('/api/v1/session')
@@ -45,6 +45,13 @@ test('shows individual track sources, browses the peer, and completes a download
   await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
   await expect(detail.getByRole('button', { name: 'Import with Lidarr' })).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page')
+  const jobLink = page.locator('.job-row').getByRole('link', { name: '02. Meridian.flac', exact: false }).first()
+  const href = await jobLink.getAttribute('href')
+  await page.getByRole('button', { name: 'Clear completed' }).click()
+  await expect(page.locator(`.job-row a[href="${href}"]`)).toHaveCount(0)
+  await page.getByRole('button', { name: /^History \d+$/ }).click()
+  await page.locator(`.job-row a[href="${href}"]`).click()
+  await expect(detail.getByText('1 of 1 files complete')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth))
   await nav.getByRole('link', { name: 'Browse' }).click()
   await page.reload()
@@ -135,7 +142,7 @@ test('cancels a paused download directly from the queue', async ({ page }) => {
   }
 })
 
-test('keeps the active album and its details in place between files', async ({ page }) => {
+test('keeps the active album and its details in place between files', async ({ page }, testInfo) => {
   const now = new Date().toISOString()
   const job: Job = {
     id: 'album-fixture', title: 'Album fixture', peer: 'needlecraft', destination_profile: 'music',
@@ -156,7 +163,9 @@ test('keeps the active album and its details in place between files', async ({ p
       }
     }
   })
-  await page.route('**/api/v1/transfers?limit=100', route => route.fulfill({ json: { items: [job], total: 1 } }))
+  await page.route('**/api/v1/transfers?limit=100&group=all', route => route.fulfill({ json: {
+    items: [job], total: 1, counts: { all: 1, active: job.status === 'completed' ? 0 : 1, queued: 0, completed: job.status === 'completed' ? 1 : 0, needs_attention: 0, history: 0, outgoing: 0 },
+  } }))
   await page.route('**/api/v1/status', async route => {
     const response = await route.fetch()
     const status = await response.json()
@@ -169,11 +178,20 @@ test('keeps the active album and its details in place between files', async ({ p
   await page.goto('/#transfers/' + job.id)
   const row = page.locator('.job-row').filter({ hasText: job.title })
   const detail = page.getByRole('region', { name: 'Transfer details' })
-  const active = page.getByRole('button', { name: 'Active 1', exact: true })
+  const all = page.getByRole('button', { name: 'All 1', exact: true })
   await expect(row.getByText('Downloading', { exact: true })).toBeVisible()
   await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
-  await expect(active).toHaveAttribute('aria-pressed', 'true')
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.rate')).toHaveText('↓ 512 B/s')
+  if (testInfo.project.name === 'Desktop') {
+    const divider = page.getByRole('separator', { name: 'Resize transfer details' })
+    const box = (await divider.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2, box.y - 60)
+    await page.mouse.up()
+    expect(Number(await divider.getAttribute('aria-valuenow'))).toBeGreaterThan(42)
+  }
   await row.evaluate(element => element.setAttribute('data-original-row', 'true'))
   await detail.evaluate(element => element.setAttribute('data-original-detail', 'true'))
 
@@ -183,26 +201,60 @@ test('keeps the active album and its details in place between files', async ({ p
     await expect(row.getByText(label, { exact: true })).toBeVisible()
     await expect(row).toHaveAttribute('data-original-row', 'true')
     await expect(detail).toHaveAttribute('data-original-detail', 'true')
-    await expect(active).toHaveAttribute('aria-pressed', 'true')
+    await expect(all).toHaveAttribute('aria-pressed', 'true')
   }
   Object.assign(job.files[0], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
   await update('negotiating', 'Preparing next file')
   await expect(detail.getByText('1 of 2 files complete', { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: 'Content', exact: true }).click()
+  await expect(detail.getByRole('table', { name: 'Transfer content' })).toBeVisible()
+  await detail.getByLabel('Filter transfer files').selectOption('incomplete')
+  await expect(detail.getByText('First.flac', { exact: true })).toHaveCount(0)
+  await expect(detail.getByText('Second.flac', { exact: true })).toBeVisible()
   await expect(page.locator('.rate')).toHaveText('↓ 0 B/s')
   job.files[1].status = 'remote_queued'
   await update('remote_queued', 'Waiting on peer')
   Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: 512, bytes_per_second: 512 })
   await update('transferring', 'Downloading')
+  await expect(detail.getByRole('button', { name: 'Content', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(row.getByRole('progressbar')).toHaveAttribute('value', '1536')
 
   Object.assign(job.files[1], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
   job.status = 'completed'
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-transfer-update')))
+  await expect(detail.getByText('No incomplete files', { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: 'General', exact: true }).click()
   await expect(detail.getByText('2 of 2 files complete', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Completed 1', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
   await expect(row).toBeVisible()
   await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
   await expect(detail).toHaveAttribute('data-original-detail', 'true')
+})
+
+test('shows outgoing upload progress and content in the same details pane', async ({ page }) => {
+  const now = new Date().toISOString()
+  const upload: Upload = { id: 'upload-1', peer: 'listener', path: 'Music\\Album\\Track.flac', size: 4096,
+    uploaded_bytes: 1024, bytes_per_second: 512, status: 'transferring', created_at: now, updated_at: now }
+  let items = [upload]
+  await page.route('**/api/v1/transfers/uploads', route => route.fulfill({ json: { items,
+    counts: { all: 0, active: 0, queued: 0, completed: 0, needs_attention: 0, history: 0, outgoing: items.length } } }))
+  await page.goto('/#transfers')
+  await page.getByRole('button', { name: /^Outgoing/ }).click()
+  const row = page.locator('.job-row').filter({ hasText: 'Track.flac' })
+  await expect(row.getByText('Uploading', { exact: true })).toBeVisible()
+  await expect(row.getByRole('progressbar')).toHaveAttribute('value', '1024')
+  await row.getByRole('link').click()
+  const detail = page.getByRole('region', { name: 'Transfer details' })
+  await expect(detail.getByText('listener', { exact: true })).toBeVisible()
+  await expect(detail.getByText('512 B/s', { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: 'Content', exact: true }).click()
+  await expect(detail.getByRole('table', { name: 'Transfer content' }).getByText('Track.flac', { exact: true })).toBeVisible()
+  upload.uploaded_bytes = 3072
+  await expect(row.getByRole('progressbar')).toHaveAttribute('value', '3072')
+  await expect(detail.getByRole('button', { name: 'Content', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  items = []
+  await expect(page.getByRole('heading', { name: 'No outgoing transfers' })).toBeVisible()
+  await expect(detail).toHaveCount(0)
 })
 
 test('groups album tracks under each source and queues one copy', async ({ page }) => {
@@ -298,6 +350,9 @@ test('runs diagnostics and creates a scoped key', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Transfer limits' })).toHaveCount(0)
   await categories.getByRole('link', { name: 'Diagnostics' }).click()
   await expect(page.getByLabel('Completed downloads')).toHaveCount(0)
+  await expect(page.getByText('Peer reachability', { exact: true })).toBeVisible()
+  await expect(page.getByText('Share publication', { exact: true })).toBeVisible()
+  await expect(page.getByText('Share discoverability', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Run checks' }).click()
   await expect(page.getByText('The configured folder is writable.').first()).toBeVisible()
   await categories.getByRole('link', { name: 'API keys' }).click()

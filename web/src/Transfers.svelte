@@ -2,11 +2,52 @@
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat } from './model'
-  import type { Job, JobFile, PlayerTrack } from './model'
-  let { selectedJob, revision, showError, notify, find, onPlay }: {
+  import type { Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
+
+  let { selectedJob, revision, showError, notify, find, select, onPlay }: {
     selectedJob: string; revision: number; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
-    open: (job: Job) => void; onPlay: (track: PlayerTrack) => void
+    select: (id: string) => void; onPlay: (track: PlayerTrack) => void
   } = $props()
+
+  const groups: { id: TransferGroup; label: string }[] = [
+    { id: 'all', label: 'All' }, { id: 'active', label: 'Active' }, { id: 'queued', label: 'Queued' },
+    { id: 'completed', label: 'Completed' }, { id: 'needs_attention', label: 'Needs attention' },
+  ]
+  const detailTabs = ['General', 'Content'] as const
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  type Page = { items: Job[]; next_cursor?: string; counts: Record<TransferGroup, number> }
+  type UploadPage = { items: Upload[]; counts: Record<TransferGroup, number> }
+  type TransferRow = {
+    id: string; name: string; peer: string; size: number; transferred: number; speed: number; status: string;
+    label: string; files: string; date: string; job?: Job
+  }
+  let tab = $state<TransferGroup>('all')
+  let detailTab = $state<(typeof detailTabs)[number]>('General')
+  let fileFilter = $state('all')
+  let jobs = $state<Job[]>([])
+  let uploads = $state<Upload[]>([])
+  let counts = $state<Record<TransferGroup, number>>({ all: 0, active: 0, queued: 0, completed: 0, needs_attention: 0, history: 0, outgoing: 0 })
+  let next = $state('')
+  let pages = $state(1)
+  let layout: HTMLDivElement
+  let detailSize = $state(42)
+  let loading = $state(true)
+  let clearing = $state(false)
+  let pending = $state<string[]>([])
+  let focused = $derived(jobs.find(j => j.id === selectedJob))
+  let focusedUpload = $derived(uploads.find(u => u.id === selectedJob))
+  let visible = $derived.by((): TransferRow[] => tab === 'outgoing'
+    ? uploads.map(u => ({ id: u.id, name: uploadName(u), peer: u.peer, size: u.size, transferred: u.uploaded_bytes, speed: u.bytes_per_second,
+        status: u.status, label: uploadStatus(u), files: `${u.uploaded_bytes === u.size && u.status === 'verifying' ? 1 : 0}/1`, date: u.created_at }))
+    : jobs.filter(j => matches(j, tab)).map(j => ({ id: j.id, name: j.title, peer: j.peer, size: total(j), transferred: done(j), speed: rate(j),
+        status: j.status, label: jobStatus(j), files: `${completedFiles(j)}/${j.files.length}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
+  let request = 0
+  let applied = 0
+
+  function matches(j: Job, group: TransferGroup) {
+    const actual = jobGroup(j)
+    return group === 'all' ? actual !== 'history' : actual === group
+  }
   function play(j: Job, f: JobFile) {
     if (f.status !== 'completed' || !playableFormat(f.format)) return
     onPlay({ job: j.id, file: f.id, title: f.name, peer: j.peer, format: f.format })
@@ -17,115 +58,354 @@
   function canCancel(j: Job) {
     return !['completed', 'canceled', 'verifying'].includes(j.status)
   }
-  const tabs = ['Active', 'Queued', 'Completed', 'Needs attention', 'History']
-  let tab = $state('Active')
-  let jobs = $state<Job[]>([])
-  let next = $state('')
-  let focused = $derived(jobs.find(j => j.id === selectedJob))
-  let lastSelected = ''
-  let lastGroup = ''
-  let request = 0
-  let applied = 0
-
-  $effect(() => { const id = selectedJob; const change = revision; void change; untrack(() => void load('', id)) })
-  $effect(() => {
-    if (focused) {
-      const id = focused.id
-      const group = jobGroup(focused)
-      untrack(() => {
-        if (id !== lastSelected || tab === lastGroup) tab = group
-        lastSelected = id
-        lastGroup = group
-      })
-    }
-    if (!selectedJob) lastSelected = ''
-  })
-  async function load(cursor = '', id = selectedJob) {
-    const current = ++request
-    try {
-      const data = await api<{items: Job[]; next_cursor?: string}>('/transfers?limit=100' + (cursor ? '&cursor=' + cursor : ''))
-      if (current < applied || id !== selectedJob) return
-      const merged = cursor ? [...jobs, ...data.items.filter(j => !jobs.some(old => old.id === j.id))] : data.items
-      if (id && !merged.some(j => j.id === id)) merged.push(await api<Job>('/transfers/' + id))
-      if (current < applied || id !== selectedJob) return
-      applied = current
-      next = data.next_cursor || ''
-      jobs = merged
-    } catch (e) { if (current === request) showError(e) }
+  function completedFiles(j: Job) { return j.files.filter(f => f.status === 'completed').length }
+  function rate(j: Job) { return j.files.reduce((sum, f) => sum + f.bytes_per_second, 0) }
+  function percent(downloaded: number, size: number, completed: boolean) {
+    return completed ? 100 : size > 0 ? Math.min(100, Math.max(0, downloaded / size * 100)) : 0
   }
+  function eta(remaining: number, speed: number) {
+    if (remaining <= 0 || speed <= 0) return '—'
+    const seconds = Math.ceil(remaining / speed)
+    if (seconds < 60) return seconds + 's'
+    const minutes = Math.ceil(seconds / 60)
+    if (minutes < 60) return minutes + 'm'
+    return Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm'
+  }
+  function jobStatus(j: Job) {
+    return j.status === 'negotiating' && completedFiles(j) > 0 ? 'Preparing next file' : states[j.status] || title(j.status)
+  }
+  function uploadName(u: Upload) { return u.path.split(/[\\/]/).at(-1) || u.path }
+  function uploadStatus(u: Upload) {
+    if (u.status === 'transferring') return 'Uploading'
+    if (u.status === 'verifying') return 'Finishing'
+    return states[u.status] || title(u.status)
+  }
+  function statusIcon(status: string) {
+    if (status === 'completed') return 'check'
+    if (status === 'failed') return 'alert'
+    if (status === 'paused') return 'pause'
+    if (status === 'canceled') return 'close'
+    if (status === 'transferring') return 'Transfers'
+    if (status === 'negotiating' || status === 'verifying') return 'refresh'
+    return 'clock'
+  }
+  function peerStatus(j: Job) {
+    if (j.status === 'transferring') return 'Transferring'
+    if (j.status === 'negotiating') return 'Connecting'
+    if (j.status === 'remote_queued') return 'Waiting in peer queue'
+    return 'Unknown'
+  }
+  function chooseTab(group: TransferGroup) {
+    if (group === tab) return
+    if (selectedJob && !(focused && matches(focused, group)) && !(focusedUpload && group === 'outgoing')) select('')
+    tab = group
+    pages = 1
+  }
+  function resizeDetail(event: PointerEvent) {
+    const handle = event.currentTarget as HTMLDivElement
+    if (!handle.hasPointerCapture(event.pointerId)) return
+    const bounds = layout.getBoundingClientRect()
+    detailSize = Math.round(Math.max(25, Math.min(75, (bounds.bottom - event.clientY) / bounds.height * 100)))
+  }
+  function resizeDetailWithKey(event: KeyboardEvent) {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    detailSize = Math.max(25, Math.min(75, detailSize + (event.key === 'ArrowUp' ? 5 : -5)))
+  }
+  $effect(() => {
+    const id = selectedJob; const change = revision; const group = tab; const pageCount = pages
+    void change
+    untrack(() => void load(group, id, pageCount))
+  })
+  $effect(() => {
+    // Keep the chosen detail tab during live updates to the same job.
+    void selectedJob
+    detailTab = 'General'
+    fileFilter = 'all'
+  })
+  $effect(() => {
+    if (tab !== 'outgoing') return
+    const timer = setInterval(() => { if (!loading) void load() }, 1500)
+    return () => clearInterval(timer)
+  })
+
+  async function load(group = tab, id = selectedJob, pageCount = pages) {
+    const current = ++request
+    loading = true
+    try {
+      if (id.startsWith('upload-') && group !== 'outgoing') { tab = 'outgoing'; pages = 1; return }
+      if (id && !id.startsWith('upload-') && group === 'outgoing') { tab = 'all'; pages = 1; return }
+      if (group === 'outgoing') {
+        const data = await api<UploadPage>('/transfers/uploads')
+        if (current < applied || id !== selectedJob || group !== tab) return
+        applied = current
+        uploads = data.items
+        counts = data.counts
+        jobs = []
+        next = ''
+        if (id && !uploads.some(u => u.id === id)) select('')
+        return
+      }
+      let merged: Job[] = []
+      let cursor = ''
+      let newCounts = counts
+      for (let i = 0; i < pageCount; i++) {
+        const data = await api<Page>('/transfers?limit=100&group=' + group + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))
+        if (current < applied || id !== selectedJob || group !== tab) return
+        newCounts = data.counts
+        merged = [...merged, ...data.items.filter(j => !merged.some(old => old.id === j.id))]
+        cursor = data.next_cursor || ''
+        if (!cursor) break
+      }
+      if (id && !merged.some(j => j.id === id)) {
+        const job = await api<Job>('/transfers/' + encodeURIComponent(id))
+        if (current < applied || id !== selectedJob || group !== tab) return
+        merged.push(job)
+        if (!matches(job, group)) {
+          tab = jobGroup(job) === 'history' ? 'history' : group === 'history' ? 'all' : jobGroup(job)
+          pages = 1
+        }
+      }
+      applied = current
+      counts = newCounts
+      next = cursor
+      jobs = merged
+      uploads = []
+    } catch (e) { if (current === request) showError(e) }
+    finally { if (current === request) loading = false }
+  }
+
   async function action(j: Job, which: string) {
+    if (pending.includes(j.id)) return
     if (which === 'discard-partials' && !window.confirm('Discard the incomplete files for this canceled transfer?')) return
+    pending = [...pending, j.id]
+    const group = tab
     try {
       const updated = await api<Job>('/transfers/' + j.id + '/' + which, 'POST')
       applied = ++request
-      jobs = jobs.map(j => j.id === updated.id ? updated : j)
-      tab = jobGroup(updated)
+      jobs = jobs.map(job => job.id === updated.id ? updated : job)
+      if (j.id === selectedJob || (tab === group && tab !== 'all' && !selectedJob)) {
+        if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
+      }
       notify(states[updated.status] || updated.status)
       void load()
     } catch (e) { showError(e) }
+    finally { pending = pending.filter(id => id !== j.id) }
+  }
+  async function clearCompleted() {
+    clearing = true
+    try {
+      const result = await api<{cleared: number}>('/transfers/clear-completed', 'POST')
+      applied = ++request
+      if (focused?.status === 'completed' && !focused.archived) select('')
+      jobs = jobs.map(j => j.status === 'completed' ? { ...j, archived: true } : j)
+      notify(result.cleared + (result.cleared === 1 ? ' completed transfer moved to History' : ' completed transfers moved to History'))
+      void load()
+    } catch (e) { showError(e) }
+    finally { clearing = false }
   }
 </script>
 
-<div class="toolbar transfer-tabs"><div class="segments" aria-label="Transfer state">
-  {#each tabs as item}<button class:current={item === tab} aria-pressed={item === tab} onclick={() => tab = item}>{item}{#if jobs.filter(j => jobGroup(j) === item).length}<span class="tab-count">{jobs.filter(j => jobGroup(j) === item).length}</span>{/if}</button>{/each}
-</div></div>
-<div class="transfer-layout" class:with-detail={Boolean(focused)}>
-  <section class="panel transfer-list">
-    <div class="result-head">Name</div>
-    {#each jobs.filter(j => jobGroup(j) === tab) as j (j.id)}
-      {@const a = jobAction(j)}
-      {@const ready = playable(j)}
-      {@const cancellable = canCancel(j)}
-      <div class="job-row" class:selected-row={j.id === selectedJob}>
-        <a href={'#transfers/' + j.id} class="name-cell"><strong>{j.title}</strong><span>{j.peer} · {j.files.length} {j.files.length === 1 ? 'file' : 'files'}</span></a>
-        <div class="job-state"><span>{j.status === 'negotiating' && j.files.some(f => f.status === 'completed') ? 'Preparing next file' : states[j.status] || title(j.status)}</span><progress value={done(j)} max={total(j) || 1} aria-label={'Progress for ' + j.title}></progress><small>{bytes(done(j))} of {bytes(total(j))}</small></div>
-        {#if ready.length === 1 || a || cancellable}
-          <div class="job-actions">
-            {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={16} /></button>{/if}
-            {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
-            {#if cancellable}<button onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel</button>{/if}
+{#snippet progressBar(transferred: number, size: number, status: string, label: string)}
+  {@const pct = percent(transferred, size, status === 'completed')}
+  <div class="transfer-progress" class:complete={status === 'completed'}>
+    <progress value={status === 'completed' ? size || 1 : transferred} max={size || 1} aria-label={label}></progress>
+    <span>{pct.toFixed(1)}%</span>
+  </div>
+{/snippet}
+
+{#snippet statusBadge(status: string, label: string, outgoing = false)}
+  <span class="transfer-status" data-status={status}><Icon name={outgoing && status === 'transferring' ? 'upload' : statusIcon(status)} size={15} /><span>{label}</span></span>
+{/snippet}
+
+<div class="transfer-page">
+  <div class="toolbar transfer-tabs">
+    <div class="transfer-filters">
+      <div class="segments" aria-label="Transfer state">
+        {#each groups as item}<button class:current={item.id === tab} aria-pressed={item.id === tab} onclick={() => chooseTab(item.id)}>{item.label}{#if counts[item.id]}<span class="tab-count">{counts[item.id]}</span>{/if}</button>{/each}
+      </div>
+      <button class="history-toggle" class:current={tab === 'outgoing'} aria-pressed={tab === 'outgoing'} onclick={() => chooseTab('outgoing')}><Icon name="upload" size={16} />Outgoing{#if counts.outgoing}<span class="tab-count">{counts.outgoing}</span>{/if}</button>
+      <button class="history-toggle" class:current={tab === 'history'} aria-pressed={tab === 'history'} onclick={() => chooseTab('history')}><Icon name="clock" size={16} />History{#if counts.history}<span class="tab-count">{counts.history}</span>{/if}</button>
+    </div>
+    {#if tab !== 'history' && tab !== 'outgoing'}
+      <button class="clear-completed" disabled={!counts.completed || clearing} title="Move completed transfers to History" onclick={clearCompleted}><Icon name="check" size={16} />Clear completed</button>
+    {/if}
+  </div>
+  <div class="transfer-layout" class:with-detail={Boolean(focused || focusedUpload)} bind:this={layout} style:--transfer-detail-size={detailSize + '%'}>
+    <section class="panel transfer-list" aria-label={tab === 'history' ? 'Transfer history' : tab === 'outgoing' ? 'Outgoing transfers' : 'Transfer list'}>
+      <div class="transfer-table-scroll">
+        <table class="transfer-table" aria-label={tab === 'history' ? 'Transfer history' : tab === 'outgoing' ? 'Outgoing transfers' : 'Transfers'}>
+          <thead><tr><th scope="col" class="transfer-name">Name</th><th scope="col" class="transfer-size">Size</th><th scope="col" class="transfer-progress-col">Progress</th><th scope="col" class="transfer-state-col">Status</th><th scope="col" class="transfer-peer">Peer</th><th scope="col" class="transfer-files">Files</th><th scope="col" class="transfer-rate">{tab === 'outgoing' ? 'Up speed' : 'Down speed'}</th><th scope="col" class="transfer-eta">ETA</th><th scope="col" class="transfer-date">{tab === 'history' ? 'Updated' : 'Added'}</th>{#if tab !== 'outgoing'}<th scope="col" class="transfer-actions-col">Actions</th>{/if}</tr></thead>
+          <tbody>
+            {#each visible as row (row.id)}
+              <!-- The name link provides keyboard access to the same selection as clicking the row. -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+              <tr class="job-row" class:selected-row={row.id === selectedJob} onclick={event => { if (!(event.target instanceof Element) || !event.target.closest('button, a')) select(row.id) }}>
+                <td class="transfer-name"><a href={'#transfers/' + row.id} class="name-cell" title={row.name} aria-current={row.id === selectedJob ? 'true' : undefined}><strong>{row.name}</strong><span class="transfer-mobile-meta">{row.peer} · {bytes(row.size)} · {row.files} files{row.speed ? ' · ' + bytes(row.speed) + '/s' : ''}</span></a></td>
+                <td class="transfer-size numeric">{bytes(row.size)}</td>
+                <td class="transfer-progress-col">{@render progressBar(row.transferred, row.size, row.status, 'Progress for ' + row.name)}</td>
+                <td class="transfer-state-col">{@render statusBadge(row.status, row.label, !row.job)}</td>
+                <td class="transfer-peer" title={row.peer}>{row.peer}</td>
+                <td class="transfer-files numeric">{row.files}</td>
+                <td class="transfer-rate numeric">{row.speed ? bytes(row.speed) + '/s' : '—'}</td>
+                <td class="transfer-eta numeric">{eta(row.size - row.transferred, row.speed)}</td>
+                <td class="transfer-date" title={date.format(new Date(row.date))}>{date.format(new Date(row.date))}</td>
+                {#if row.job}
+                  {@const j = row.job}
+                  {@const a = jobAction(j)}
+                  {@const ready = playable(j)}
+                  <td class="transfer-actions-col">
+                  <div class="job-actions">
+                    {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={15} /></button>{/if}
+                    {#if a}<button disabled={pending.includes(j.id)} onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
+                    {#if j.status === 'retry_wait'}<button disabled={pending.includes(j.id)} onclick={() => action(j, 'retry')}>Retry</button>{/if}
+                    {#if canCancel(j)}<button disabled={pending.includes(j.id)} onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel</button>{/if}
+                  </div>
+                  </td>
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if !visible.length}
+          <div class="empty transfer-empty"><span class="empty-icon"><Icon name="Transfers" size={24} /></span>
+            {#if loading}<p class="muted">Loading transfers…</p>
+            {:else if tab === 'history'}<h2>No transfer history</h2><p class="muted">Cleared completed and canceled transfers appear here.</p>
+            {:else if tab === 'outgoing'}<h2>No outgoing transfers</h2><p class="muted">Files requested by other Soulseek users appear here.</p>
+            {:else}<h2>{tab === 'all' ? 'No transfers' : tab === 'needs_attention' ? 'No transfers need attention' : 'No ' + tab + ' transfers'}</h2>{#if tab === 'all'}<a class="button" href="#search">Find files</a>{/if}{/if}
           </div>
         {/if}
+        {#if next}<div class="more"><button disabled={loading} onclick={() => pages++}>Load more transfers</button></div>{/if}
       </div>
-    {:else}
-      <div class="empty"><span class="empty-icon"><Icon name="Transfers" size={24} /></span><h2>No {tab === 'Needs attention' ? 'transfers need attention' : tab === 'History' ? 'canceled transfers' : tab.toLowerCase() + ' transfers'}</h2>{#if tab === 'Active'}<a href="#search" class="button">Find files</a>{/if}{#if tab === 'History'}<p class="muted">Completed downloads stay under Completed. History keeps canceled jobs.</p>{/if}</div>
-    {/each}
-    {#if next}<div class="more"><button onclick={() => load(next)}>Load more transfers</button></div>{/if}
-  </section>
-  {#if focused}
-    {@const j = focused}
-    {@const a = jobAction(j)}
-    <section class="panel detail" aria-label="Transfer details">
-      <div class="row spread"><h2>{j.title}</h2><a class="icon-button" aria-label="Close transfer details" href="#transfers"><Icon name="close" /></a></div>
-      <p class="muted">{j.peer} · {title(j.destination_profile)}</p>
-      <p>{j.files.filter(f => f.status === 'completed').length} of {j.files.length} files complete</p>
-      {#if j.error}<p class="alert">{j.error}</p>{/if}
-      {#if j.queue_position != null}<p class="muted">Peer queue position · {j.queue_position}</p>{/if}
-      {#if j.next_retry_at}<p class="muted">Next retry {new Date(j.next_retry_at).toLocaleTimeString()}</p>{/if}
-      {#if j.status === 'completed'}
-        <p class="path">{j.directory}</p>
-      {/if}
-      <ul class="file-list">
-        {#each j.files as f (f.id)}
-          <li>
-            <Icon name="file" size={17} />
-            <div>
-              <strong>{f.name}</strong>
-              <small>{states[f.status] || f.status}{f.attempts > 1 ? ' · ' + f.attempts + ' attempts' : ''}</small>
-              {#if f.bytes_per_second}<small>{bytes(f.bytes_per_second)}/s{f.downloaded_bytes < f.size ? ' · ~' + Math.ceil((f.size - f.downloaded_bytes) / f.bytes_per_second) + 's' : ''}</small>{/if}
-              {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}
-            </div>
-            {#if f.status === 'completed' && playableFormat(f.format)}
-              <button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={16} /></button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      <div class="row wrap">
-        {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
-        {#if canCancel(j)}<button onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel download</button>{/if}
-        {#if j.status === 'canceled' && j.files.some(f => f.status !== 'completed' && f.downloaded_bytes > 0)}<button onclick={() => action(j, 'discard-partials')}>Discard partial files</button>{/if}
-      </div>
+      <div class="transfer-list-foot"><span>{visible.length} of {counts[tab]} transfers</span><span>{tab === 'history' ? 'History' : tab === 'outgoing' ? 'Uploads' : 'Downloads'}</span></div>
     </section>
-  {/if}
+
+    {#if focused || focusedUpload}
+      {@const heading = focused?.title || (focusedUpload ? uploadName(focusedUpload) : '')}
+      <!-- Focusable separator supports resizing with the arrow keys as well as dragging. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="transfer-resize" role="separator" title="Drag to resize" aria-label="Resize transfer details" aria-controls="transfer-details" aria-orientation="horizontal" aria-valuemin={25} aria-valuemax={75} aria-valuenow={detailSize} tabindex="0"
+        onpointerdown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId) }} onpointermove={resizeDetail} onkeydown={resizeDetailWithKey}></div>
+      <section id="transfer-details" class="panel transfer-detail" aria-label="Transfer details">
+        <div class="transfer-detail-bar">
+          <div class="transfer-detail-tabs" role="group" aria-label="Transfer detail tabs">
+            {#each detailTabs as item}<button class:current={detailTab === item} aria-pressed={detailTab === item} onclick={() => detailTab = item}><Icon name={item === 'General' ? 'info' : 'Shares'} size={16} />{item}</button>{/each}
+          </div>
+          <strong class="transfer-detail-title" title={heading}>{heading}</strong>
+          <a class="icon-button" aria-label="Close transfer details" href="#transfers"><Icon name="close" size={17} /></a>
+        </div>
+        {#if focused}
+        {@const j = focused}
+        {@const fileCount = completedFiles(j)}
+        {@const speed = rate(j)}
+        {#if detailTab === 'General'}
+          <div class="transfer-general transfer-detail-body">
+            {#if j.error}<p class="alert transfer-error">{j.error}</p>{/if}
+            <div class="transfer-detail-progress">
+              <div class="row spread wrap">{@render statusBadge(j.status, jobStatus(j))}<span class="numeric">{bytes(done(j))} of {bytes(total(j))} · <span>{fileCount} of {j.files.length} files complete</span></span></div>
+              {@render progressBar(done(j), total(j), j.status, 'Overall transfer progress')}
+            </div>
+            <div class="transfer-facts">
+              <div><h3>Transfer</h3><dl>
+                <dt>Size</dt><dd>{bytes(total(j))}</dd>
+                <dt>Remaining</dt><dd>{bytes(Math.max(0, total(j) - done(j)))}</dd>
+                <dt>Download speed</dt><dd>{bytes(speed)}/s</dd>
+                <dt>ETA</dt><dd>{eta(total(j) - done(j), speed)}</dd>
+                <dt>Added</dt><dd>{date.format(new Date(j.created_at))}</dd>
+                <dt>Last updated</dt><dd>{date.format(new Date(j.updated_at))}</dd>
+              </dl></div>
+              <div><h3>Peer</h3><dl>
+                <dt>Username</dt><dd>{j.peer}</dd>
+                <dt>Peer status</dt><dd>{peerStatus(j)}</dd>
+                <dt>Queue position</dt><dd>{j.queue_position ?? '—'}</dd>
+                {#if j.files[0]?.speed != null}<dt>Reported speed</dt><dd>{bytes(j.files[0].speed)}/s</dd>{/if}
+                {#if j.files[0]?.free_slot != null}<dt>Reported slot</dt><dd>{j.files[0].free_slot ? 'Available' : 'Busy'}</dd>{/if}
+                {#if j.next_retry_at}<dt>Next retry</dt><dd>{date.format(new Date(j.next_retry_at))}</dd>{/if}
+              </dl></div>
+              <div><h3>Files &amp; destination</h3><dl>
+                <dt>Type</dt><dd>{j.files.length === 1 ? 'File' : 'Folder'}</dd>
+                <dt>Files complete</dt><dd>{fileCount} / {j.files.length}</dd>
+                <dt>Destination</dt><dd>{title(j.destination_profile)}</dd>
+                <dt>Remote {j.files.length === 1 ? 'file' : 'folder'}</dt><dd>{j.files.length === 1 ? j.files[0].path : [...new Set(j.files.map(f => f.folder))].join(', ') || '—'}</dd>
+                <dt>Download folder</dt><dd>{j.directory || '—'}</dd>
+              </dl></div>
+            </div>
+            {#if j.status === 'canceled' && j.files.some(f => f.status !== 'completed' && f.downloaded_bytes > 0)}<button class="align-start" disabled={pending.includes(j.id)} onclick={() => action(j, 'discard-partials')}>Discard partial files</button>{/if}
+          </div>
+        {:else}
+          <div class="transfer-content transfer-detail-body">
+            <div class="transfer-content-toolbar row spread wrap">
+              <span>{fileCount} of {j.files.length} files complete · {j.files.length - fileCount} remaining</span>
+              <select aria-label="Filter transfer files" bind:value={fileFilter}><option value="all">All files</option><option value="incomplete">Missing / incomplete</option><option value="completed">Downloaded</option></select>
+            </div>
+            <div class="transfer-content-scroll">
+              <table class="transfer-content-table" aria-label="Transfer content">
+                <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Down speed</th><th scope="col" class="content-actions">Actions</th></tr></thead>
+                <tbody>
+                  {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed')) as f (f.id)}
+                    <tr class="content-file" class:downloaded={f.status === 'completed'}>
+                      <td class="content-name"><span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>{#if f.error}<small class="file-error">{f.error}</small>{/if}</td>
+                      <td class="content-size numeric">{bytes(f.size)}</td>
+                      <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Progress for ' + f.name)}</td>
+                      <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
+                      <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
+                      <td class="content-actions"><div class="job-actions">
+                        {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}
+                        {#if f.status === 'completed' && playableFormat(f.format)}<button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={15} /></button>{/if}
+                      </div></td>
+                    </tr>
+                  {:else}<tr><td colspan="6" class="content-empty muted">No {fileFilter === 'completed' ? 'downloaded' : 'incomplete'} files</td></tr>{/each}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        {/if}
+        {:else if focusedUpload}
+          {@const u = focusedUpload}
+          {#if detailTab === 'General'}
+            <div class="transfer-general transfer-detail-body">
+              <div class="transfer-detail-progress">
+                <div class="row spread wrap">{@render statusBadge(u.status, uploadStatus(u), true)}<span class="numeric">{bytes(u.uploaded_bytes)} of {bytes(u.size)} uploaded</span></div>
+                {@render progressBar(u.uploaded_bytes, u.size, u.status, 'Overall upload progress')}
+              </div>
+              <div class="transfer-facts">
+                <div><h3>Transfer</h3><dl>
+                  <dt>Size</dt><dd>{bytes(u.size)}</dd>
+                  <dt>Remaining</dt><dd>{bytes(Math.max(0, u.size - u.uploaded_bytes))}</dd>
+                  <dt>Upload speed</dt><dd>{bytes(u.bytes_per_second)}/s</dd>
+                  <dt>ETA</dt><dd>{eta(u.size - u.uploaded_bytes, u.bytes_per_second)}</dd>
+                  <dt>Added</dt><dd>{date.format(new Date(u.created_at))}</dd>
+                </dl></div>
+                <div><h3>Peer</h3><dl>
+                  <dt>Username</dt><dd>{u.peer}</dd>
+                  <dt>Peer status</dt><dd>{u.status === 'transferring' ? 'Receiving file' : u.status === 'negotiating' ? 'Connecting' : 'Unknown'}</dd>
+                  <dt>Queue position</dt><dd>{u.queue_position ?? '—'}</dd>
+                </dl></div>
+                <div><h3>Shared file</h3><dl>
+                  <dt>Name</dt><dd>{uploadName(u)}</dd>
+                  <dt>Path</dt><dd>{u.path}</dd>
+                </dl></div>
+              </div>
+            </div>
+          {:else}
+            <div class="transfer-content transfer-detail-body">
+              <div class="transfer-content-toolbar">1 file · {bytes(u.uploaded_bytes)} of {bytes(u.size)} uploaded</div>
+              <div class="transfer-content-scroll">
+                <table class="transfer-content-table" aria-label="Transfer content">
+                  <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Up speed</th></tr></thead>
+                  <tbody><tr class="content-file">
+                    <td class="content-name"><span class="content-file-name" title={u.path}><Icon name="file" size={15} /><strong>{uploadName(u)}</strong></span></td>
+                    <td class="content-size numeric">{bytes(u.size)}</td>
+                    <td class="content-progress">{@render progressBar(u.uploaded_bytes, u.size, u.status, 'Progress for ' + uploadName(u))}</td>
+                    <td class="content-state">{@render statusBadge(u.status, uploadStatus(u), true)}</td>
+                    <td class="content-rate numeric">{u.bytes_per_second ? bytes(u.bytes_per_second) + '/s' : '—'}</td>
+                  </tr></tbody>
+                </table>
+              </div>
+            </div>
+          {/if}
+        {/if}
+      </section>
+    {/if}
+  </div>
 </div>

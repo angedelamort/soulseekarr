@@ -301,6 +301,8 @@ func (c *Client) serverMessage(ctx context.Context, s *wire, code uint32, b []by
 		if d.Err == nil {
 			c.answerSearch(user, t, q)
 		}
+	case 36:
+		c.receiveShareStats(s, d)
 	case 93:
 		if len(b) > 0 && b[0] == 3 {
 			c.distributedSearch(b[1:])

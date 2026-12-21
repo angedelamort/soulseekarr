@@ -33,11 +33,16 @@ export type Filters = {
 export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string }
 export type Job = {
   id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;
-  error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]
+  error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]; archived?: boolean
+}
+export type TransferGroup = 'all' | 'active' | 'queued' | 'completed' | 'needs_attention' | 'history' | 'outgoing'
+export type Upload = {
+  id: string; peer: string; path: string; size: number; uploaded_bytes: number; bytes_per_second: number;
+  status: string; created_at: string; updated_at: string; queue_position?: number
 }
 export type Status = {
   capabilities: string[];
-  session: { state: string; username?: string; port?: number; uploads: number; distributed: boolean };
+  session: { state: string; username?: string; port?: number; uploads: number; distributed: boolean; last_success_at?: string; last_share_search_at?: string };
   version: string; destinations: string[]; uptime_seconds: number; heap_bytes: number;
   transfers: { active: number; queued: number; needs_attention: number; bytes_per_second: number }
   transfer_window?: TransferWindow
@@ -60,7 +65,7 @@ export type StorageSettings = {
 export type SoulseekSettings = { username: string; password_saved: boolean; state: string; port?: number }
 export type Conversation = { peer: string; unread: number }
 export type ChatMessage = { id: number; text: string; sent_at: string; outgoing: boolean; unread: boolean }
-export type Check = { name: string; status: string; message: string; action?: string; free_bytes?: number; checked_at?: string }
+export type Check = { name: string; status: string; message: string; action?: string; free_bytes?: number; checked_at?: string; last_success_at?: string }
 export type Snapshot = { checks: Check[]; recent_issues: { transfer_id: string; message: string }[] }
 export type Preset = { id: string; name: string; query: string; sort: string; view: View; filters: Filters }
 export type Browse = { id: string; peer: string; status: 'running' | 'completed' | 'partial' | 'failed'; files: Result[]; error?: string; created_at: string }
@@ -122,18 +127,18 @@ export const states: Record<string, string> = {
 }
 export function total(j: Job) { return j.files.reduce((n, f) => n + f.size, 0) }
 export function done(j: Job) { return j.files.reduce((n, f) => n + f.downloaded_bytes, 0) }
-export function jobGroup(j: Job): string {
-  if (['negotiating', 'transferring', 'verifying'].includes(j.status)) return 'Active'
-  if (j.status === 'remote_queued' && j.files.some(f => f.status === 'completed')) return 'Active'
-  if (j.status === 'failed') return 'Needs attention'
-  if (j.status === 'completed') return 'Completed'
-  if (j.status === 'canceled') return 'History'
-  return 'Queued'
+export function jobGroup(j: Job): TransferGroup {
+  if (['negotiating', 'transferring', 'verifying'].includes(j.status)) return 'active'
+  if (j.status === 'remote_queued' && j.files.some(f => f.status === 'completed')) return 'active'
+  if (j.status === 'failed') return 'needs_attention'
+  if (j.status === 'canceled' || (j.status === 'completed' && j.archived)) return 'history'
+  if (j.status === 'completed') return 'completed'
+  return 'queued'
 }
 export function jobAction(j: Job): [string, string] | undefined {
   if (['negotiating', 'transferring', 'remote_queued', 'queued', 'retry_wait'].includes(j.status)) return ['pause', 'Pause']
   if (j.status === 'paused') return ['resume', 'Resume']
-  if (j.status === 'failed') return ['retry', 'Retry failed files']
+  if (j.status === 'failed') return ['retry', 'Retry']
 }
 export function availability(r: Result) {
   return r.free_slot ? 'Free slot' : r.queue !== null ? 'Queue reported · ' + r.queue : 'Unknown'

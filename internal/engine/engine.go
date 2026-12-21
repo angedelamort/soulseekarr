@@ -26,13 +26,14 @@ var (
 )
 
 type Status struct {
-	State       string     `json:"state"`
-	Username    string     `json:"username,omitempty"`
-	Port        int        `json:"port,omitempty"`
-	Listener    string     `json:"listener"`
-	LastSuccess *time.Time `json:"last_success_at,omitempty"`
-	Distributed bool       `json:"distributed"`
-	Uploads     int        `json:"uploads"`
+	State           string     `json:"state"`
+	Username        string     `json:"username,omitempty"`
+	Port            int        `json:"port,omitempty"`
+	Listener        string     `json:"listener"`
+	LastSuccess     *time.Time `json:"last_success_at,omitempty"`
+	LastShareSearch *time.Time `json:"last_share_search_at,omitempty"`
+	Distributed     bool       `json:"distributed"`
+	Uploads         int        `json:"uploads"`
 }
 type File struct {
 	Path       string  `json:"path"`
@@ -102,6 +103,8 @@ type Client struct {
 	wg             sync.WaitGroup
 	mu             sync.Mutex
 	server         *wire
+	publicIP       netip.Addr
+	shareStats     *shareStatsRequest
 	status         Status
 	peers          map[string]*peer
 	addresses      map[string]chan address
@@ -111,14 +114,17 @@ type Client struct {
 	downloads      map[source]*download
 	incoming       map[transferToken]*download
 	uploadReplies  map[transferToken]chan bool
-	uploadQueue    []upload
-	activeUploads  map[upload]context.CancelFunc
+	uploadQueue    []*uploadTransfer
+	activeUploads  map[upload]*uploadTransfer
+	nextUpload     uint64
 	uploadSlots    int
 	uploadsAllowed bool
 	uploadRate     Bandwidth
 	parentRunning  bool
 	excluded       []string
 	folders, files uint32
+	shareRevision  uint64
+	publicationMu  sync.Mutex
 	socketMu       sync.Mutex
 	sockets        int
 	maxConnections int
@@ -160,7 +166,7 @@ func New(ctx context.Context, o Options, h Hooks) (*Client, error) {
 		indirect: make(map[uint32]chan net.Conn), browses: make(map[string]chan browseResult),
 		folderBrowses: make(map[uint32]chan browseResult),
 		downloads:     make(map[source]*download), incoming: make(map[transferToken]*download),
-		uploadReplies: make(map[transferToken]chan bool), activeUploads: make(map[upload]context.CancelFunc),
+		uploadReplies: make(map[transferToken]chan bool), activeUploads: make(map[upload]*uploadTransfer),
 		uploadSlots: o.UploadSlots, uploadsAllowed: true, maxConnections: 64,
 	}
 	if o.Username != "" && o.Password != "" {
@@ -225,6 +231,7 @@ func (c *Client) stopSession() {
 	c.mu.Lock()
 	server := c.server
 	c.server = nil
+	c.status.LastShareSearch = nil
 	peers := make([]*peer, 0, len(c.peers))
 	for _, p := range c.peers {
 		peers = append(peers, p)
@@ -312,6 +319,9 @@ func (c *Client) changed() {
 }
 func (c *Client) state(state string, s *wire) {
 	c.mu.Lock()
+	if c.server != s || s == nil {
+		c.status.LastShareSearch = nil
+	}
 	c.status.State, c.server = state, s
 	if s != nil {
 		now := time.Now().UTC()
@@ -378,6 +388,17 @@ func (c *Client) session(ctx context.Context) string {
 	if b[0] != 1 {
 		return "login_rejected"
 	}
+	// The login reply includes the IPv4 address seen by the Soulseek server.
+	// Keep it internal so the port test can verify it is checking the same IP.
+	d := protocol.Decode(b[1:])
+	_ = d.String()
+	publicIP := decodeIP(d.U32())
+	if d.Err != nil {
+		publicIP = netip.Addr{}
+	}
+	c.mu.Lock()
+	c.publicIP = publicIP
+	c.mu.Unlock()
 	s.SetReadDeadline(time.Time{})
 	var port protocol.Encoder
 	port.U32(uint32(c.Status().Port))
@@ -389,10 +410,12 @@ func (c *Client) session(ctx context.Context) string {
 	}
 	c.reportBranch(s, username, 0, true)
 	c.state("connected", s)
+	c.publicationMu.Lock()
 	c.mu.Lock()
 	folders, files := c.folders, c.files
 	c.mu.Unlock()
-	c.Publish(folders, files)
+	_ = publishShareCounts(s, folders, files)
+	c.publicationMu.Unlock()
 	for {
 		code, b, err = protocol.Read(s, false)
 		if err != nil {
@@ -420,13 +443,23 @@ func (c *Client) Search(token uint32, query string) error {
 	return c.send(26, b)
 }
 func (c *Client) Publish(folders, files uint32) {
+	c.publicationMu.Lock()
+	defer c.publicationMu.Unlock()
 	c.mu.Lock()
+	c.shareRevision++
+	c.status.LastShareSearch = nil
 	c.folders, c.files = folders, files
+	server := c.server
 	c.mu.Unlock()
+	if server != nil {
+		_ = publishShareCounts(server, folders, files)
+	}
+}
+func publishShareCounts(server *wire, folders, files uint32) error {
 	var b protocol.Encoder
 	b.U32(folders)
 	b.U32(files)
-	_ = c.send(35, b)
+	return server.send(false, 35, b)
 }
 func newToken() uint32 {
 	for {
@@ -438,10 +471,12 @@ func newToken() uint32 {
 	}
 }
 func decodeAddress(d *protocol.Decoder) address {
-	ip := d.U32()
+	return address{decodeIP(d.U32()), d.U32()}
+}
+func decodeIP(ip uint32) netip.Addr {
 	// Soulseek encodes IPv4 as a little-endian uint32, with the first octet
 	// in the most significant byte of the integer.
-	return address{netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), d.U32()}
+	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)})
 }
 func (c *Client) dialPeer(ctx context.Context, a address) (net.Conn, error) {
 	ip := a.host
