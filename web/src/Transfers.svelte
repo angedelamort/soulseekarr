@@ -14,6 +14,9 @@
   function playable(j: Job) {
     return j.files.filter(f => f.status === 'completed' && playableFormat(f.format))
   }
+  function canCancel(j: Job) {
+    return !['completed', 'canceled', 'verifying'].includes(j.status)
+  }
   const tabs = ['Active', 'Queued', 'Completed', 'Needs attention', 'History']
   let tab = $state('Active')
   let jobs = $state<Job[]>([])
@@ -72,11 +75,17 @@
     {#each jobs.filter(j => jobGroup(j) === tab) as j (j.id)}
       {@const a = jobAction(j)}
       {@const ready = playable(j)}
+      {@const cancellable = canCancel(j)}
       <div class="job-row" class:selected-row={j.id === selectedJob}>
         <a href={'#transfers/' + j.id} class="name-cell"><strong>{j.title}</strong><span>{j.peer} · {j.files.length} {j.files.length === 1 ? 'file' : 'files'}</span></a>
         <div class="job-state"><span>{j.status === 'negotiating' && j.files.some(f => f.status === 'completed') ? 'Preparing next file' : states[j.status] || title(j.status)}</span><progress value={done(j)} max={total(j) || 1} aria-label={'Progress for ' + j.title}></progress><small>{bytes(done(j))} of {bytes(total(j))}</small></div>
-        {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={16} /></button>{/if}
-        {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
+        {#if ready.length === 1 || a || cancellable}
+          <div class="job-actions">
+            {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={16} /></button>{/if}
+            {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
+            {#if cancellable}<button onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel</button>{/if}
+          </div>
+        {/if}
       </div>
     {:else}
       <div class="empty"><span class="empty-icon"><Icon name="Transfers" size={24} /></span><h2>No {tab === 'Needs attention' ? 'transfers need attention' : tab === 'History' ? 'canceled transfers' : tab.toLowerCase() + ' transfers'}</h2>{#if tab === 'Active'}<a href="#search" class="button">Find files</a>{/if}{#if tab === 'History'}<p class="muted">Completed downloads stay under Completed. History keeps canceled jobs.</p>{/if}</div>
@@ -114,7 +123,7 @@
       </ul>
       <div class="row wrap">
         {#if a}<button onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
-        {#if !['completed', 'canceled', 'verifying'].includes(j.status)}<button onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel download</button>{/if}
+        {#if canCancel(j)}<button onclick={() => action(j, 'cancel')} title="Incomplete files are kept">Cancel download</button>{/if}
         {#if j.status === 'canceled' && j.files.some(f => f.status !== 'completed' && f.downloaded_bytes > 0)}<button onclick={() => action(j, 'discard-partials')}>Discard partial files</button>{/if}
       </div>
     </section>

@@ -198,3 +198,32 @@ func TestLidarrSnapshotMatchesHexedFourteenTrackEdition(t *testing.T) {
 		t.Fatal("accepted the 11-track edition when 14 tracks were expected")
 	}
 }
+
+func TestLidarrSnapshotMatchesArtistAlbumTrackPrefixes(t *testing.T) {
+	folder := lidarrFolder{
+		peer:  "fixture",
+		dir:   "Music/Juniper Static/Night Atlas",
+		album: LidarrAlbum{Artist: "Juniper Static", Title: "Night Atlas"},
+	}
+	expected := []LidarrTrack{
+		{Disc: 1, Number: 1, Title: "Voice Memo (Winter version)"},
+		{Disc: 1, Number: 2, Title: "First Light"},
+		{Disc: 1, Number: 3, Title: "First Light"},
+	}
+	for _, separator := range []string{" - ", "_"} {
+		t.Run(separator, func(t *testing.T) {
+			var listing []engine.File
+			for _, track := range expected {
+				name := strings.Join([]string{folder.album.Artist, folder.album.Title, fmt.Sprintf("%02d", track.Number), track.Title}, separator)
+				listing = append(listing, engine.File{Path: folder.dir + "/" + name + ".flac", Size: 16})
+			}
+			if snapshot, ok := folder.snapshot(listing, expected); !ok || len(snapshot.Files) != len(expected) {
+				t.Fatalf("complete catalog-matching album was rejected: %+v", listing)
+			}
+			listing[0].Path = strings.ReplaceAll(listing[0].Path, "Winter", "Summer")
+			if _, ok := folder.snapshot(listing, expected); ok {
+				t.Fatal("accepted a different edition")
+			}
+		})
+	}
+}

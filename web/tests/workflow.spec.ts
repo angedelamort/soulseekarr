@@ -96,6 +96,45 @@ test('queues one specific search result with its row icon', async ({ page }) => 
   await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
 })
 
+test('cancels a paused download directly from the queue', async ({ page }) => {
+  await page.goto('/')
+  const search = page.getByRole('textbox', { name: 'Search Soulseek' })
+  await expect(search).toBeVisible()
+  const { csrf_token } = await (await page.request.get('/api/v1/session')).json()
+  const headers = { 'X-CSRF-Token': csrf_token }
+  const traffic = await (await page.request.get('/api/v1/settings/traffic')).json()
+  try {
+    // Keep the job queued so the scheduler cannot complete it before it is paused.
+    const closed = await page.request.put('/api/v1/settings/traffic', {
+      headers, data: { ...traffic, schedule: { ...traffic.schedule, enabled: true, hours: [] } },
+    })
+    expect(closed.ok()).toBeTruthy()
+    await search.fill('Low Orbit')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    const source = page.locator('.result-row').filter({ has: page.getByRole('button', { name: 'Browse needlecraft', exact: true }) })
+    const queued = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/transfers'))
+    await source.getByRole('button', { name: 'Queue Low Orbit', exact: true }).click()
+    const job: Job = await (await queued).json()
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Transfers', exact: true }).click()
+    await page.getByRole('button', { name: /^Queued \d+$/ }).click()
+    const row = page.locator('.job-row').filter({ has: page.locator(`a[href="#transfers/${job.id}"]`) })
+    await row.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(row.getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Transfer details' })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toHaveAttribute('title', 'Incomplete files are kept')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth))
+    await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByRole('button', { name: /^History \d+$/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(row.getByText('Canceled', { exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: 'Resume', exact: true })).toHaveCount(0)
+    const canceled: Job = await (await page.request.get('/api/v1/transfers/' + job.id)).json()
+    expect(canceled.status).toBe('canceled')
+  } finally {
+    expect((await page.request.put('/api/v1/settings/traffic', { headers, data: traffic })).ok()).toBeTruthy()
+  }
+})
+
 test('keeps the active album and its details in place between files', async ({ page }) => {
   const now = new Date().toISOString()
   const job: Job = {
@@ -132,6 +171,7 @@ test('keeps the active album and its details in place between files', async ({ p
   const detail = page.getByRole('region', { name: 'Transfer details' })
   const active = page.getByRole('button', { name: 'Active 1', exact: true })
   await expect(row.getByText('Downloading', { exact: true })).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
   await expect(active).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.rate')).toHaveText('↓ 512 B/s')
   await row.evaluate(element => element.setAttribute('data-original-row', 'true'))
@@ -161,6 +201,7 @@ test('keeps the active album and its details in place between files', async ({ p
   await expect(detail.getByText('2 of 2 files complete', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Completed 1', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(row).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
   await expect(detail).toHaveAttribute('data-original-detail', 'true')
 })
 

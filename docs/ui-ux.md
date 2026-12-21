@@ -73,7 +73,7 @@ Use one row per job. A row presents title, peer, current state, progress, and it
 | **Completed** | Finished jobs with destination, finish time, and file summary. Canceled jobs remain accessible through a history filter with their own status. |
 | **Needs attention** | Failed downloads and blocked library imports with an applicable action. Show the affected stage and use a specific reason such as “Lidarr cannot see the completed folder” with a link to the path settings. |
 
-Bulk controls can follow once the single-job flow is clear. Keep Cancel in the detail panel or overflow menu and state that partial files are kept. Support a direct link to a transfer so the Search success action opens the correct job. Keep focus near the current job if a live state transition moves it to another view and announce where it moved.
+Bulk controls can follow once the single-job flow is clear. Show Cancel alongside the primary action in the transfer list and in the detail panel, and state that partial files are kept. Support a direct link to a transfer so the Search success action opens the correct job. Keep focus near the current job if a live state transition moves it to another view and announce where it moved.
 
 A finished transfer stays in the completed-download folder. Import it from Lidarr. [Library import flow](library-import.md#what-it-looks-like-in-the-app)
 

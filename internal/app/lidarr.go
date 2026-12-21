@@ -181,6 +181,7 @@ type lidarrListing struct {
 }
 
 var lidarrTrackNumber = regexp.MustCompile(`^\[?([0-9]{1,3})(?:[ ._–—-]+|[\])]\s*)`)
+var lidarrTrackPrefixSep = regexp.MustCompile(`[\s_]+-[\s_]+|[–—]|_+`)
 
 func lidarrFolders(q LidarrQuery, hits []Result) ([]lidarrFolder, []lidarrPeerFolders) {
 	var candidates []lidarrFolder
@@ -310,7 +311,7 @@ func (f lidarrFolder) snapshot(listing []engine.File, expected []LidarrTrack) (l
 		release.Size += file.Size
 		files = append(files, result)
 	}
-	if len(files) == 0 || !lidarrCompleteTracks(files, expected, f.album.Artist) {
+	if len(files) == 0 || !lidarrCompleteTracks(files, expected, f.album) {
 		return lidarrSnapshot{}, false
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
@@ -322,7 +323,7 @@ func (f lidarrFolder) snapshot(listing []engine.File, expected []LidarrTrack) (l
 	return lidarrSnapshot{LidarrRelease: release, Files: files}, true
 }
 
-func lidarrCompleteTracks(files []Result, expected []LidarrTrack, artist string) bool {
+func lidarrCompleteTracks(files []Result, expected []LidarrTrack, album LidarrAlbum) bool {
 	if len(expected) == 0 {
 		seen := make(map[int]bool)
 		for _, file := range files {
@@ -351,13 +352,16 @@ func lidarrCompleteTracks(files []Result, expected []LidarrTrack, artist string)
 tracks:
 	for _, file := range files {
 		stem := strings.TrimSuffix(file.Name, path.Ext(file.Name))
-		for _, candidate := range []string{stem, lidarrWithoutTrackArtist(stem, artist)} {
+		for _, candidate := range lidarrTrackStems(stem, album) {
 			if match := lidarrTrackNumber.FindStringSubmatch(candidate); match != nil {
 				number, _ := strconv.Atoi(match[1])
-				name := candidate[len(match[0]):]
-				if title, ok := byNumber[number]; ok && (title == LidarrName(name) || title == LidarrName(lidarrWithoutTrackArtist(name, artist))) {
-					delete(byNumber, number)
-					continue tracks
+				if title, ok := byNumber[number]; ok {
+					for _, name := range lidarrTrackStems(candidate[len(match[0]):], album) {
+						if title == LidarrName(name) {
+							delete(byNumber, number)
+							continue tracks
+						}
+					}
 				}
 			}
 		}
@@ -377,22 +381,40 @@ tracks:
 			prefixed = append(prefixed, stem)
 		}
 	}
+prefixedTracks:
 	for _, stem := range prefixed {
-		title := LidarrName(lidarrWithoutTrackArtist(stem, artist))
-		if remaining[title] == 0 {
-			return false
+		for _, candidate := range lidarrTrackStems(stem, album)[1:] {
+			title := LidarrName(candidate)
+			if remaining[title] > 0 {
+				remaining[title]--
+				continue prefixedTracks
+			}
 		}
-		remaining[title]--
+		return false
 	}
 	return true
 }
 
-func lidarrWithoutTrackArtist(stem, artist string) string {
-	for _, sep := range lidarrArtistSep.FindAllStringIndex(stem, -1) {
+// Peers may prefix a track number or title with the artist and album names.
+// Preserve the original spelling as a candidate in case the title includes them.
+func lidarrTrackStems(stem string, album LidarrAlbum) []string {
+	candidates := []string{stem}
+	withoutArtist := lidarrWithoutTrackPrefix(stem, album.Artist)
+	if withoutArtist != stem {
+		candidates = append(candidates, withoutArtist)
+		if withoutAlbum := lidarrWithoutTrackPrefix(withoutArtist, album.Title); withoutAlbum != withoutArtist {
+			candidates = append(candidates, withoutAlbum)
+		}
+	}
+	return candidates
+}
+
+func lidarrWithoutTrackPrefix(stem, name string) string {
+	for _, sep := range lidarrTrackPrefixSep.FindAllStringIndex(stem, -1) {
 		if sep[0] > lidarrPathSegmentLimit {
 			break
 		}
-		if lidarrSameName(stem[:sep[0]], artist) {
+		if lidarrSameName(stem[:sep[0]], name) {
 			return strings.TrimSpace(stem[sep[1]:])
 		}
 	}
