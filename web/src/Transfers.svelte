@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
-  import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat } from './model'
+  import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat, fileAction, retryFile } from './model'
   import type { BrowseTarget, Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
 
   let { selectedJob, revision, showError, notify, find, select, onPlay, onBrowse }: {
@@ -176,19 +176,19 @@
     finally { if (current === request) loading = false }
   }
 
-  async function action(j: Job, which: string) {
+  async function action(j: Job, which: string, file?: JobFile) {
     if (pending.includes(j.id)) return
     if (which === 'discard-partials' && !window.confirm('Discard the incomplete files for this canceled transfer?')) return
     pending = [...pending, j.id]
     const group = tab
     try {
-      const updated = await api<Job>('/transfers/' + j.id + '/' + which, 'POST')
+      const updated = file ? await retryFile(j.id, file.id) : await api<Job>('/transfers/' + j.id + '/' + which, 'POST')
       applied = ++request
       jobs = jobs.map(job => job.id === updated.id ? updated : job)
       if (j.id === selectedJob || (tab === group && tab !== 'all' && !selectedJob)) {
         if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
       }
-      notify(states[updated.status] || updated.status)
+      notify(file ? 'Selected file queued next' : states[updated.status] || updated.status)
       void load()
     } catch (e) { showError(e) }
     finally { pending = pending.filter(id => id !== j.id) }
@@ -353,13 +353,15 @@
                 <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Down speed</th><th scope="col" class="content-actions">Actions</th></tr></thead>
                 <tbody>
                   {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed')) as f (f.id)}
+                    {@const nextAction = fileAction(j.status, f.status)}
                     <tr class="content-file" class:downloaded={f.status === 'completed'}>
                       <td class="content-name"><span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>{#if f.error}<small class="file-error">{f.error}</small>{/if}</td>
                       <td class="content-size numeric">{bytes(f.size)}</td>
                       <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Progress for ' + f.name)}</td>
-                      <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
+                      <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if j.priority_file === f.id && f.status === 'queued'}<small>Next file</small>{/if}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
                       <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
                       <td class="content-actions"><div class="job-actions">
+                        {#if nextAction}<button type="button" class="icon-button" disabled={pending.includes(j.id)} aria-label={nextAction + ' ' + f.name} title={nextAction + ' ' + f.name} onclick={() => action(j, 'retry-file', f)}><Icon name={nextAction === 'Retry file' ? 'refresh' : 'Transfers'} size={15} /></button>{/if}
                         {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}
                         {#if f.status === 'completed' && playableFormat(f.format)}<button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={15} /></button>{/if}
                       </div></td>

@@ -1,16 +1,16 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte'
   import Icon from './Icon.svelte'
-  import { api, bytes, RequestError, createTransferQueue, audioFormats } from './model'
-  import type { Browse, BrowseTarget, Result } from './model'
+  import { api, bytes, RequestError, createTransferQueue, audioFormats, states, fileAction, retryFile } from './model'
+  import type { Browse, BrowseTarget, Result, QueuedSource, Job } from './model'
 
-  let { online, target, notify, destination = $bindable() }: {
-    online: boolean; target?: BrowseTarget; notify: (text: string, job?: string) => void; destination: string
+  let { online, shown, target, notify, destination = $bindable() }: {
+    online: boolean; shown: boolean; target?: BrowseTarget; notify: (text: string, job?: string) => void; destination: string
   } = $props()
 
   type PeerView = {
     peer: string; folder: string; page: number; formats: string[]; selection: Result[];
-    loading: boolean; queueing: boolean; expanding: boolean; enqueue: ReturnType<typeof createTransferQueue>;
+    loading: boolean; queueing: boolean; expanding: boolean; refreshingQueued?: boolean; queuedRevision?: number; enqueue: ReturnType<typeof createTransferQueue>;
     filter: string; selectedOnly: boolean; hidePartial: boolean;
     listing?: Browse; error?: string; folderUnavailable?: boolean
   }
@@ -124,6 +124,13 @@
   $effect(() => {
     const next = target
     if (next) untrack(() => open(next.peer, next.folder))
+  })
+  $effect(() => {
+    const peer = current
+    if (!shown || !peer) return
+    untrack(() => void refreshQueued(peer))
+    const timer = setInterval(() => void refreshQueued(peer), 2000)
+    return () => clearInterval(timer)
   })
   $effect(() => {
     const path = folder
@@ -300,6 +307,58 @@
     }
     void queue(peer, selected)
   }
+  function updateQueued(peer: PeerView, sources: Record<string, QueuedSource>) {
+    if (!peer.listing) return
+    let changed = false
+    const files = peer.listing.files.map(file => {
+      const source = sources[file.id]
+      if (file.queued_job === source?.queued_job && file.queued_job_status === source?.queued_job_status && file.queued_file_status === source?.queued_file_status) return file
+      changed = true
+      return { ...file, queued_job: source?.queued_job, queued_job_status: source?.queued_job_status, queued_file_status: source?.queued_file_status }
+    })
+    if (!changed) return
+    peer.listing.files = files
+    peer.selection = peer.selection.filter(file => !sources[file.id])
+    if (!peer.selection.length) peer.selectedOnly = false
+  }
+  async function refreshQueued(peer: PeerView) {
+    if (!peer.listing || peer.loading || peer.expanding || peer.queueing || peer.refreshingQueued) return
+    const listing = peer.listing.id
+    const revision = peer.queuedRevision
+    peer.refreshingQueued = true
+    try {
+      const sources = await api<Record<string, QueuedSource>>('/transfers/sources?peer=' + encodeURIComponent(peer.peer))
+      if (alive && peers.includes(peer) && peer.listing?.id === listing && peer.queuedRevision === revision && !peer.queueing) updateQueued(peer, sources)
+    } catch { /* Keep the last known transfer status. */ }
+    finally { peer.refreshingQueued = false }
+  }
+  function applyJob(peer: PeerView, job: Job) {
+    if (!peer.listing) return
+    peer.queuedRevision = (peer.queuedRevision || 0) + 1
+    const changedFiles = new Map(job.files.map(file => [file.id, file.status]))
+    peer.listing.files = peer.listing.files.map(file => changedFiles.has(file.id)
+      ? { ...file, queued_job: job.id, queued_job_status: job.status, queued_file_status: changedFiles.get(file.id) }
+      : file)
+  }
+  function queuedLabel(file: Result) {
+    if (file.queued_file_status === 'completed') return 'Downloaded'
+    return states[file.queued_file_status || ''] || 'Already queued'
+  }
+  async function startExistingFile(peer: PeerView, file: Result) {
+    if (!file.queued_job || peer.queueing) return
+    peer.queueing = true
+    peer.error = undefined
+    try {
+      const job = await retryFile(file.queued_job, file.id)
+      applyJob(peer, job)
+      notify('Selected file queued next', job.id)
+    } catch (e) {
+      peer.error = e instanceof RequestError && e.status === 409 ? 'This transfer is already running or the file is complete. Open the transfer to check its status.' : e instanceof Error ? e.message : 'Could not retry this file.'
+    } finally {
+      peer.queueing = false
+      void refreshQueued(peer)
+    }
+  }
   async function queue(peer: PeerView, selected: Result[]) {
     if (!peer.listing || !selected.length || !destination || peer.loading || peer.queueing || peer.expanding) return
     peer.queueing = true
@@ -308,7 +367,7 @@
       const job = await peer.enqueue({ browse_id: peer.listing.id }, selected, destination)
       const ids = new Set(selected.map(file => file.id))
       peer.selection = peer.selection.filter(file => !ids.has(file.id))
-      peer.listing.files = peer.listing.files.map(file => ids.has(file.id) ? { ...file, queued_job: job.id } : file)
+      applyJob(peer, job)
       notify(selected.length + (selected.length === 1 ? ' file queued' : ' files queued'), job.id)
     } catch (e) {
       peer.error = e instanceof RequestError && e.status === 404 ? 'This share list expired. Refresh it before queueing files.' :
@@ -476,12 +535,19 @@
                 </div>
               {/each}
               {#each visible.slice(peer.page * pageSize, (peer.page + 1) * pageSize) as file (file.id)}
+                {@const existingAction = fileAction(file.queued_job_status, file.queued_file_status)}
                 <div class="browse-row browse-file-grid">
                   <input type="checkbox" aria-label={'Select ' + file.name} checked={peer.selection.some(item => item.id === file.id)} disabled={!!file.queued_job} onclick={() => select(peer, file)} />
-                  <span>{#if peer.selectedOnly}<small class="browse-file-path">{file.folder}</small>{/if}{file.name}{#if file.queued_job}<small><a href={'#transfers/' + file.queued_job}>Already queued</a></small>{/if}</span>
+                  <span>{#if peer.selectedOnly}<small class="browse-file-path">{file.folder}</small>{/if}{file.name}{#if file.queued_job}<small><a href={'#transfers/' + file.queued_job} class:positive={file.queued_file_status === 'completed'}>{queuedLabel(file)}</a></small>{/if}</span>
                   <small>{file.format.toUpperCase() || 'FILE'}</small>
                   <small>{bytes(file.size)}</small>
-                  <button class="icon-button" disabled={peer.loading || peer.queueing || !destination || !!file.queued_job} aria-label={'Queue ' + file.name} title={'Queue ' + file.name} onclick={() => queue(peer, [file])}><Icon name="Transfers" size={17} /></button>
+                  {#if file.queued_job && existingAction}
+                    <button class="icon-button" disabled={peer.loading || peer.queueing || peer.expanding} aria-label={existingAction + ' ' + file.name} title={existingAction + ' ' + file.name + ' in the existing transfer'} onclick={() => startExistingFile(peer, file)}><Icon name={existingAction === 'Retry file' ? 'refresh' : 'Transfers'} size={17} /></button>
+                  {:else if file.queued_job}
+                    <a class="icon-button button" href={'#transfers/' + file.queued_job} aria-label={'View transfer for ' + file.name} title={'View transfer for ' + file.name}><Icon name={file.queued_file_status === 'completed' ? 'check' : 'chevron'} size={17} /></a>
+                  {:else}
+                    <button class="icon-button" disabled={peer.loading || peer.queueing || !destination} aria-label={'Queue ' + file.name} title={'Queue ' + file.name} onclick={() => queue(peer, [file])}><Icon name="Transfers" size={17} /></button>
+                  {/if}
                 </div>
               {/each}
               {#if !folders.length && !visible.length}<p class="muted browse-empty">{peer.selectedOnly ? 'No selected files match this filter.' : peer.formats.length && files.some(file => file.folder === folder) ? 'No matching audio files here. Clear the format filter to see other files.' : query ? 'No folders or files match this filter.' : 'This folder has no visible files.'}</p>{/if}

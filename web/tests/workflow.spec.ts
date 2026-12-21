@@ -141,6 +141,52 @@ test('opens the peer and individual remote folders from transfer details', async
   await expect(crumbs.getByRole('button', { name: 'Shared folders', exact: true })).toHaveAttribute('aria-current', 'location')
 })
 
+test('prioritizes an unfinished file from an existing browse transfer', async ({ page }) => {
+  const now = new Date().toISOString()
+  const job: Job = {
+    id: 'existing-album', title: 'Fixture album', peer: 'fixture-peer', destination_profile: 'music',
+    status: 'failed', directory: 'album', created_at: now, updated_at: now,
+    files: ['Downloaded.flac', 'Failed.flac', 'Waiting.flac'].map((name, i) => ({
+      id: String(i), name, peer: 'fixture-peer', path: 'Music/Album/' + name, folder: 'Music/Album',
+      size: 1024, format: 'flac', bitrate: null, duration: null, sample_rate: null, bit_depth: null,
+      free_slot: true, speed: null, queue: null, attempts: i === 2 ? 0 : 1,
+      status: ['completed', 'failed', 'queued'][i], downloaded_bytes: i === 0 ? 1024 : 0, bytes_per_second: 0,
+    })),
+  }
+  function source(file: Job['files'][number]) {
+    return { queued_job: job.id, queued_job_status: job.status, queued_file_status: file.status }
+  }
+  await page.route('**/api/v1/browse', route => route.fulfill({ json: {
+    id: 'existing-browse', peer: job.peer, status: 'completed', created_at: now,
+    files: job.files.map(file => ({ ...file, ...source(file) })),
+  } }))
+  await page.route('**/api/v1/transfers/sources?peer=fixture-peer', route => route.fulfill({ json: Object.fromEntries(job.files.map(file => [file.id, source(file)])) }))
+  await page.route('**/api/v1/transfers/existing-album/files/2/retry', route => {
+    expect(route.request().method()).toBe('POST')
+    job.status = 'queued'
+    job.priority_file = '2'
+    return route.fulfill({ json: job })
+  })
+  await page.goto('/#browse')
+  await page.getByRole('textbox', { name: 'Find a peer' }).fill(job.peer)
+  await page.getByRole('button', { name: 'Find peer', exact: true }).click()
+  await page.getByRole('button', { name: 'Tree folder Music', exact: true }).click()
+  await page.getByRole('button', { name: 'Tree folder Album', exact: true }).click()
+  const downloaded = page.locator('.browse-row').filter({ hasText: 'Downloaded.flac' })
+  const failure = page.locator('.browse-row').filter({ hasText: 'Failed.flac' })
+  const waiting = page.locator('.browse-row').filter({ hasText: 'Waiting.flac' })
+  await expect(downloaded.getByRole('link', { name: 'Downloaded', exact: true })).toBeVisible()
+  await expect(failure.getByRole('button', { name: 'Retry file Failed.flac' })).toBeEnabled()
+  const response = page.waitForResponse(r => r.url().endsWith('/existing-album/files/2/retry'))
+  await waiting.getByRole('button', { name: 'Download next Waiting.flac' }).click()
+  expect((await response).ok()).toBeTruthy()
+  await expect(page.getByRole('status').getByText('Selected file queued next')).toBeVisible()
+  job.status = 'failed'
+  job.files[2].status = 'completed'
+  await expect(waiting.getByRole('link', { name: 'Downloaded', exact: true })).toBeVisible()
+  await expect(failure.getByRole('button', { name: 'Retry file Failed.flac' })).toBeEnabled()
+})
+
 test('cancels a paused download directly from the queue', async ({ page }) => {
   await page.goto('/')
   const search = page.getByRole('textbox', { name: 'Search Soulseek' })

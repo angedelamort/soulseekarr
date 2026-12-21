@@ -232,6 +232,21 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/sources:
+    get:
+      operationId: listQueuedSources
+      summary: Get the current transfer and file status for queued source IDs
+      parameters:
+        - name: peer
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Map of source IDs to their current transfer and file status
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/transfers/uploads:
     get:
       operationId: listOutgoingTransfers
@@ -284,6 +299,24 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/files/{file}/retry:
+    post:
+      operationId: retryTransferFile
+      summary: Download the selected unfinished file next within its existing queued or stopped transfer
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Updated transfer
           content:
             application/json:
               schema: {}

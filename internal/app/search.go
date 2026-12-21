@@ -51,15 +51,15 @@ type SearchInfo struct {
 }
 type Result struct {
 	engine.File
-	ID        string  `json:"id"`
-	Peer      string  `json:"peer"`
-	Name      string  `json:"name"`
-	Folder    string  `json:"folder"`
-	Format    string  `json:"format"`
-	Free      *bool   `json:"free_slot"`
-	Speed     *uint32 `json:"speed"`
-	Queue     *uint32 `json:"queue"`
-	QueuedJob string  `json:"queued_job,omitempty"`
+	QueuedSource
+	ID     string  `json:"id"`
+	Peer   string  `json:"peer"`
+	Name   string  `json:"name"`
+	Folder string  `json:"folder"`
+	Format string  `json:"format"`
+	Free   *bool   `json:"free_slot"`
+	Speed  *uint32 `json:"speed"`
+	Queue  *uint32 `json:"queue"`
 }
 type search struct {
 	SearchInfo
@@ -442,10 +442,10 @@ func (s *Service) Results(id string, f *Filters, order, cursor string, limit int
 	sort.Slice(matching, func(i, j int) bool { return before(files[matching[i]], files[matching[j]], order) })
 	out := Page{Items: make([]Result, 0, min(limit, len(matching))), Revision: revision, Total: len(matching), Search: info}
 	end := min(offset+limit, len(matching))
-	queued := s.queuedSources()
+	queued := s.QueuedSources("")
 	for _, i := range matching[offset:end] {
 		r := files[i]
-		r.QueuedJob = queued[r.ID]
+		r.QueuedSource = queued[r.ID]
 		out.Items = append(out.Items, r)
 	}
 	if end < len(matching) {
@@ -541,10 +541,10 @@ func (s *Service) Browse(id string) (Browse, error) {
 	out := *b
 	s.searchMu.Unlock()
 	if len(out.Files) > 0 {
-		queued := s.queuedSources()
+		queued := s.QueuedSources(out.Peer)
 		out.Files = slices.Clone(out.Files)
 		for i := range out.Files {
-			out.Files[i].QueuedJob = queued[out.Files[i].ID]
+			out.Files[i].QueuedSource = queued[out.Files[i].ID]
 		}
 	}
 	return out, nil
@@ -615,10 +615,10 @@ func (s *Service) ExpandBrowse(id, folder string) (Browse, error) {
 	s.searchMu.Unlock()
 	s.Events.Publish("browse.finished", b.ID, nil)
 	if len(out.Files) > 0 {
-		queued := s.queuedSources()
+		queued := s.QueuedSources(out.Peer)
 		out.Files = slices.Clone(out.Files)
 		for i := range out.Files {
-			out.Files[i].QueuedJob = queued[out.Files[i].ID]
+			out.Files[i].QueuedSource = queued[out.Files[i].ID]
 		}
 	}
 	return out, nil

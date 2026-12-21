@@ -88,6 +88,9 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 	op("POST /api/v1/browse/{id}/folder", s.expandBrowse)
 	op("POST /api/v1/transfers", s.queue)
 	op("GET /api/v1/transfers", s.transfers)
+	op("GET /api/v1/transfers/sources", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, 200, s.app.QueuedSources(r.URL.Query().Get("peer")))
+	})
 	op("GET /api/v1/transfers/uploads", s.uploads)
 	op("POST /api/v1/transfers/clear-completed", func(w http.ResponseWriter, r *http.Request) {
 		n, err := s.app.ClearCompleted()
@@ -98,6 +101,10 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 		respond(w, r, 200, v, e)
 	})
 	op("POST /api/v1/transfers/{id}/{action}", s.action)
+	op("POST /api/v1/transfers/{id}/files/{file}/retry", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.app.RetryFile(r.PathValue("id"), r.PathValue("file"))
+		respond(w, r, 200, v, err)
+	})
 	op("GET /api/v1/shares", s.shares)
 	op("GET /api/v1/chat", s.listChat)
 	op("POST /api/v1/chat", s.sendChat)

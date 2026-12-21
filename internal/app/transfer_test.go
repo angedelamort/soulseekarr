@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,120 @@ type restartFixture struct {
 	media   []byte
 	first   bool
 	entered chan int64
+}
+
+type priorityFixture struct {
+	restartFixture
+	allowSecond atomic.Bool
+	requests    chan string
+}
+
+func (n *priorityFixture) Search(token uint32, _ string) error {
+	files := make([]engine.File, 0, 3)
+	for _, name := range []string{"01.flac", "02.flac", "03.flac"} {
+		files = append(files, engine.File{Path: "fixture\\album\\" + name, Size: int64(len(n.media))})
+	}
+	n.reply(engine.Reply{Peer: "adlm_test", Token: token, Files: files})
+	return nil
+}
+
+func (n *priorityFixture) Download(_ context.Context, _ string, f engine.File, offset int64, w io.Writer, progress func(string)) error {
+	n.requests <- f.Path
+	if f.Path == "fixture\\album\\02.flac" && !n.allowSecond.Load() {
+		return engine.ErrDenied
+	}
+	progress("transferring")
+	_, err := w.Write(n.media[offset:])
+	return err
+}
+
+func TestRetryFileDownloadsLaterTrackInExistingAlbum(t *testing.T) {
+	t.Setenv(config.AdminUsernameEnv, "")
+	t.Setenv(config.AdminPasswordEnv, "")
+	t.Setenv(config.PeerPortEnv, "")
+	t.Setenv(config.DownloadDirEnv, "")
+	c, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	c.Storage.Database = filepath.Join(dir, "state", "state.db")
+	c.Transfers.IncompleteDir = filepath.Join(dir, "staging")
+	c.Transfers.CompletedDir = filepath.Join(dir, "complete")
+	c.Transfers.ReserveBytes = 0
+	s, err := Open(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fixture := &priorityFixture{restartFixture: restartFixture{reply: s.Hooks().Result, media: []byte("fixture track")}, requests: make(chan string, 10)}
+	s.Start(fixture)
+	search, err := s.NewSearch(SearchRequest{Query: "fixture album"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Results(search.ID, nil, "name", "", 10)
+	if err != nil || len(p.Items) != 3 {
+		t.Fatalf("unexpected search results %+v: %v", p, err)
+	}
+	ids := []string{p.Items[0].ID, p.Items[1].ID, p.Items[2].ID}
+	job, err := s.Queue(QueueRequest{SearchID: search.ID, ResultIDs: ids, Destination: "music"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := untilJob(t, s, job.ID, "failed")
+	if failed.Files[0].Status != "completed" || failed.Files[1].Status != "failed" || failed.Files[2].Status != "queued" {
+		t.Fatalf("unexpected initial statuses: %+v", failed.Files)
+	}
+	queued := s.QueuedSources("adlm_test")
+	if queued[ids[0]].QueuedFileStatus != "completed" || queued[ids[1]].QueuedJobStatus != "failed" || queued[ids[2]].QueuedFileStatus != "queued" {
+		t.Fatalf("incorrect source statuses: %+v", queued)
+	}
+	retry := func(file string) Job {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			v, err := s.RetryFile(job.ID, file)
+			if err == nil {
+				return v
+			}
+			if !errors.Is(err, ErrConflict) || time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if _, err := s.RetryFile(job.ID, ids[0]); !errors.Is(err, ErrConflict) {
+		t.Fatalf("completed file retry: %v", err)
+	}
+	prioritized := retry(ids[2])
+	if prioritized.PriorityFile != ids[2] || prioritized.Directory != job.Directory {
+		t.Fatalf("file was not prioritized in existing job: %+v", prioritized)
+	}
+	failed = untilJob(t, s, job.ID, "failed")
+	if failed.Files[0].Status != "completed" || failed.Files[1].Status != "failed" || failed.Files[1].Attempts != 1 || failed.Files[2].Status != "completed" {
+		t.Fatalf("retrying later file changed earlier results: %+v", failed.Files)
+	}
+	if len(fixture.requests) != 3 {
+		t.Fatalf("expected three requests, got %d", len(fixture.requests))
+	}
+	for _, want := range []string{"fixture\\album\\01.flac", "fixture\\album\\02.flac", "fixture\\album\\03.flac"} {
+		if got := <-fixture.requests; got != want {
+			t.Fatalf("request = %s, want %s", got, want)
+		}
+	}
+	fixture.allowSecond.Store(true)
+	retry(ids[1])
+	completed := untilJob(t, s, job.ID, "completed")
+	if len(s.Jobs()) != 1 || len(s.QueuedSources("adlm_test")) != 0 || completed.Directory != job.Directory {
+		t.Fatal("file retry created a new job or left the files queued")
+	}
+	for _, file := range completed.Files {
+		got, err := os.ReadFile(filepath.Join(c.Transfers.CompletedDir, completed.Directory, file.Local))
+		if err != nil || !bytes.Equal(got, fixture.media) {
+			t.Fatalf("completed file %s differs: %v", file.Name, err)
+		}
+	}
 }
 
 func (n restartFixture) Status() engine.Status                   { return engine.Status{State: "connected"} }

@@ -6,7 +6,12 @@ export type FileInfo = {
   sample_rate: number | null
   bit_depth: number | null
 }
-export type Result = FileInfo & {
+export type QueuedSource = {
+  queued_job?: string
+  queued_job_status?: string
+  queued_file_status?: string
+}
+export type Result = FileInfo & QueuedSource & {
   id: string
   peer: string
   name: string
@@ -15,7 +20,6 @@ export type Result = FileInfo & {
   free_slot: boolean | null
   speed: number | null
   queue: number | null
-  queued_job?: string
 }
 export type Search = { id: string; query: string; count: number; status: string; partial_reason?: string }
 export type Page = { items: Result[]; next_cursor?: string; total: number; revision: number; search: Search }
@@ -33,7 +37,7 @@ export type Filters = {
 export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string }
 export type Job = {
   id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;
-  error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]; archived?: boolean
+  error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]; archived?: boolean; priority_file?: string
 }
 export type TransferGroup = 'all' | 'active' | 'queued' | 'completed' | 'needs_attention' | 'history' | 'outgoing'
 export type Upload = {
@@ -139,6 +143,14 @@ export function jobAction(j: Job): [string, string] | undefined {
   if (['negotiating', 'file_connecting', 'transferring', 'remote_queued', 'queued', 'retry_wait'].includes(j.status)) return ['pause', 'Pause']
   if (j.status === 'paused') return ['resume', 'Resume']
   if (j.status === 'failed') return ['retry', 'Retry']
+}
+export function fileAction(jobStatus?: string, fileStatus?: string) {
+  if (!jobStatus || !fileStatus || fileStatus === 'completed' || !['queued', 'paused', 'failed', 'retry_wait'].includes(jobStatus)) return
+  if (fileStatus === 'failed' || fileStatus === 'retry_wait') return 'Retry file'
+  return 'Download next'
+}
+export function retryFile(job: string, file: string) {
+  return api<Job>('/transfers/' + encodeURIComponent(job) + '/files/' + encodeURIComponent(file) + '/retry', 'POST')
 }
 export function availability(r: Result) {
   return r.free_slot ? 'Free slot' : r.queue !== null ? 'Queue reported · ' + r.queue : 'Unknown'

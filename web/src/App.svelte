@@ -250,7 +250,7 @@
         <SearchResults {status} {online} {updates} {prefill} onPrefill={() => prefill = ''} {notify} {showError} onBrowse={openBrowse} {destinations} bind:destination />
       </div>
       <div hidden={section !== 'Browse'}>
-        <BrowsePeers {online} target={browseTarget} {notify} bind:destination />
+        <BrowsePeers {online} shown={section === 'Browse'} target={browseTarget} {notify} bind:destination />
       </div>
       {#if section === 'Transfers'}
         {#if status?.transfer_window?.scheduled && !status.transfer_window.allowed}

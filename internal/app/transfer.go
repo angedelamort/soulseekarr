@@ -48,6 +48,7 @@ type Job struct {
 	QueuePosition  *uint32    `json:"queue_position,omitempty"`
 	Directory      string     `json:"directory"`
 	Error          string     `json:"error,omitempty"`
+	PriorityFile   string     `json:"priority_file,omitempty"`
 	Archived       bool       `json:"archived,omitempty"`
 	Files          []JobFile  `json:"files"`
 	DownloadRoot   string     `json:"-"`
@@ -346,15 +347,28 @@ func safeName(s string) string {
 	}
 	return s
 }
-func (s *Service) queuedSources() map[string]string {
+
+type QueuedSource struct {
+	QueuedJob        string `json:"queued_job,omitempty"`
+	QueuedJobStatus  string `json:"queued_job_status,omitempty"`
+	QueuedFileStatus string `json:"queued_file_status,omitempty"`
+}
+
+func (s *Service) QueuedSources(peer string) map[string]QueuedSource {
 	s.transferMu.Lock()
 	defer s.transferMu.Unlock()
-	out := make(map[string]string)
+	out := make(map[string]QueuedSource)
 	for _, j := range s.jobs {
-		if j.Status != "completed" && j.Status != "canceled" {
-			for _, f := range j.Files {
-				out[f.ID] = j.ID
+		if j.Status == "completed" || j.Status == "canceled" || (peer != "" && j.Peer != peer) {
+			continue
+		}
+		for _, f := range j.Files {
+			if old := s.jobs[out[f.ID].QueuedJob]; old != nil {
+				if old.Created.After(j.Created) || (old.Created.Equal(j.Created) && old.ID < j.ID) {
+					continue
+				}
 			}
+			out[f.ID] = QueuedSource{QueuedJob: j.ID, QueuedJobStatus: j.Status, QueuedFileStatus: f.Status}
 		}
 	}
 	return out
@@ -432,6 +446,48 @@ func (s *Service) Action(id, action string) (Job, error) {
 	return s.actionLocked(j, action, false)
 }
 
+// RetryFile prioritizes an incomplete file in its existing transfer, keeping
+// the destination and the on-disk partial-file indexes intact.
+func (s *Service) RetryFile(id, fileID string) (Job, error) {
+	s.transferMu.Lock()
+	defer s.transferMu.Unlock()
+	j := s.jobs[id]
+	if j == nil {
+		return Job{}, ErrMissing
+	}
+	index := -1
+	for i, f := range j.Files {
+		if f.ID == fileID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Job{}, ErrMissing
+	}
+	if j.Files[index].Status == "completed" || s.running[id] != nil || (j.Status != "failed" && j.Status != "retry_wait" && j.Status != "paused" && j.Status != "queued") {
+		return Job{}, ErrConflict
+	}
+	v := cloneJob(j)
+	v.Status, v.PriorityFile = "queued", fileID
+	v.QueuePosition, v.NextRetry, v.Error = nil, nil, ""
+	for i := range v.Files {
+		f := &v.Files[i]
+		if f.Status != "completed" && f.Status != "failed" {
+			f.Status, f.Rate = "queued", 0
+		}
+	}
+	v.Files[index].Status, v.Files[index].Attempts, v.Files[index].Error, v.Files[index].Rate = "queued", 0, "", 0
+	v.Updated = time.Now().UTC()
+	if err := s.save(&v); err != nil {
+		return Job{}, err
+	}
+	*j = v
+	s.Events.Publish("transfer.updated", id, nil)
+	s.signal()
+	return cloneJob(j), nil
+}
+
 func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job, error) {
 	v := cloneJob(j)
 	switch action {
@@ -445,6 +501,7 @@ func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job,
 			return Job{}, ErrConflict
 		}
 		v.Status = "canceled"
+		v.PriorityFile = ""
 	case "resume":
 		if j.Status != "paused" {
 			return Job{}, ErrConflict
@@ -455,6 +512,7 @@ func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job,
 			return Job{}, ErrConflict
 		}
 		v.Status = "queued"
+		v.PriorityFile = ""
 		for i := range v.Files {
 			if v.Files[i].Status != "completed" {
 				v.Files[i].Attempts = 0
@@ -589,6 +647,32 @@ func (s *Service) updateJob(id string, fn func(*Job) bool) bool {
 	s.Events.Publish(event, id, nil)
 	return true
 }
+func nextFileIndex(j *Job) int {
+	next := -1
+	for i, f := range j.Files {
+		if f.Status == "completed" || f.Status == "failed" {
+			continue
+		}
+		if f.ID == j.PriorityFile {
+			return i
+		}
+		if next == -1 {
+			next = i
+		}
+	}
+	return next
+}
+
+func finishJob(j *Job) {
+	j.Status, j.PriorityFile, j.Error = "completed", "", ""
+	for _, f := range j.Files {
+		if f.Status == "failed" {
+			j.Status, j.Error = "failed", f.Error
+			return
+		}
+	}
+}
+
 func (s *Service) runJob(ctx context.Context, id string) {
 	defer func() {
 		// A stopped worker may be between files, before the next attempt starts.
@@ -611,15 +695,15 @@ func (s *Service) runJob(ctx context.Context, id string) {
 			return
 		}
 		j, _ := s.Job(id)
-		index := -1
-		for i, f := range j.Files {
-			if f.Status != "completed" {
-				index = i
-				break
-			}
-		}
+		index := nextFileIndex(&j)
 		if index < 0 {
-			s.updateJob(id, func(j *Job) bool { j.Status = "completed"; return true })
+			s.updateJob(id, func(j *Job) bool {
+				if ctx.Err() != nil || j.Status == "completed" || j.Status == "failed" || j.Status == "paused" || j.Status == "canceled" {
+					return false
+				}
+				finishJob(j)
+				return true
+			})
 			return
 		}
 		if !s.updateJob(id, func(j *Job) bool {
@@ -638,15 +722,11 @@ func (s *Service) runJob(ctx context.Context, id string) {
 			if !s.updateJob(id, func(j *Job) bool {
 				j.Files[index].Status, j.Files[index].Error, j.Files[index].Rate = "completed", "", 0
 				j.Files[index].Bytes = j.Files[index].Size
-				done := true
-				for _, f := range j.Files {
-					if f.Status != "completed" {
-						done = false
-						break
-					}
+				if j.PriorityFile == j.Files[index].ID {
+					j.PriorityFile = ""
 				}
-				if done {
-					j.Status = "completed"
+				if nextFileIndex(j) < 0 {
+					finishJob(j)
 				} else {
 					j.Status = "negotiating"
 				}
@@ -697,6 +777,8 @@ func (s *Service) runJob(ctx context.Context, id string) {
 				j.Status = "retry_wait"
 				next := time.Now().UTC().Add(time.Duration(1<<f.Attempts)*time.Second + time.Duration(rand.IntN(1000))*time.Millisecond)
 				j.NextRetry = &next
+			} else {
+				j.PriorityFile = ""
 			}
 			f.Status, f.Error = j.Status, j.Error
 			return true
