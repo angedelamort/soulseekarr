@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"soulseekarr/internal/protocol"
@@ -20,6 +22,21 @@ type download struct {
 	conns    chan net.Conn
 	failed   chan error
 	position chan uint32
+	offered  chan struct{}
+}
+
+// DownloadError describes a transfer failure without exposing peer addresses or
+// raw network errors to the transfer history and diagnostics API.
+type DownloadError struct {
+	message string
+	cause   error
+}
+
+func (e *DownloadError) Error() string { return e.message }
+func (e *DownloadError) Unwrap() error { return e.cause }
+
+type downloadTimeouts struct {
+	queue, file, poll time.Duration
 }
 
 func (d *download) fail(err error) {
@@ -34,22 +51,28 @@ func remoteIP(conn net.Conn) string {
 }
 
 func (c *Client) Download(ctx context.Context, user string, f File, offset int64, dst io.Writer, state func(string)) error {
+	return c.downloadFile(ctx, user, f, offset, dst, state, downloadTimeouts{queue: 20 * time.Minute, file: time.Minute, poll: time.Minute})
+}
+
+func (c *Client) downloadFile(ctx context.Context, user string, f File, offset int64, dst io.Writer, state func(string), limits downloadTimeouts) error {
 	if offset < 0 || offset > f.Size {
 		return ErrChanged
 	}
 	key := source{user, f.Path}
-	d := &download{size: f.Size, conns: make(chan net.Conn, 1), failed: make(chan error, 1), position: make(chan uint32, 1)}
+	d := &download{size: f.Size, conns: make(chan net.Conn, 1), failed: make(chan error, 1), position: make(chan uint32, 1), offered: make(chan struct{}, 1)}
 	c.mu.Lock()
 	if c.downloads[key] != nil {
 		c.mu.Unlock()
-		return ErrBusy
+		return &DownloadError{"A download of this file is already in progress.", ErrBusy}
 	}
 	c.downloads[key] = d
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		delete(c.downloads, key)
-		delete(c.incoming, transferToken{user, d.token})
+		if token := (transferToken{user, d.token}); c.incoming[token] == d {
+			delete(c.incoming, token)
+		}
 		select {
 		case conn := <-d.conns:
 			conn.Close()
@@ -59,18 +82,26 @@ func (c *Client) Download(ctx context.Context, user string, f File, offset int64
 	}()
 	p, err := c.control(ctx, user)
 	if err != nil {
-		return err
+		message := "Could not open a connection to the peer to request the file."
+		if errors.Is(err, ErrOffline) {
+			message = "Soulseek disconnected before the file could be requested."
+		} else if errors.Is(err, ErrBusy) {
+			message = "Soulseekarr could not reserve a peer connection."
+		}
+		return &DownloadError{message, err}
 	}
 	var b protocol.Encoder
 	b.String(f.Path)
 	if err := p.send(false, 43, b); err != nil {
-		return err
+		return &DownloadError{"The peer connection closed while requesting the file.", err}
 	}
 	state("remote_queued")
-	timer := time.NewTimer(20 * time.Minute)
+	timer := time.NewTimer(limits.queue)
 	defer timer.Stop()
-	poll := time.NewTicker(time.Minute)
+	poll := time.NewTicker(limits.poll)
 	defer poll.Stop()
+	fileOffered := false
+	var lastPosition uint32
 	for {
 		select {
 		case conn := <-d.conns:
@@ -81,23 +112,58 @@ func (c *Client) Download(ctx context.Context, user string, f File, offset int64
 			offsetMessage.U64(uint64(offset))
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := protocol.WriteAll(conn, offsetMessage); err != nil {
-				return err
+				return &DownloadError{"The peer closed the file connection before accepting the resume offset.", err}
 			}
 			state("transferring")
-			_, err := io.CopyN(dst, idleReader{conn}, f.Size-offset)
-			return err
+			if _, err := io.CopyN(dst, idleReader{conn}, f.Size-offset); err != nil {
+				var networkError net.Error
+				if errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+					select {
+					case failure := <-d.failed:
+						return failure
+					default:
+					}
+					if networkError != nil && networkError.Timeout() {
+						return &DownloadError{"The file connection stopped receiving data for 30 seconds.", err}
+					}
+				}
+				return &DownloadError{"The file transfer was interrupted before all bytes were received.", err}
+			}
+			return nil
 		case <-poll.C:
+			if fileOffered {
+				continue
+			}
 			if peer, err := c.control(ctx, user); err == nil {
 				_ = peer.send(false, 51, b)
+			} else if errors.Is(err, ErrOffline) {
+				return &DownloadError{"Soulseek disconnected while waiting in the peer's queue.", err}
 			}
 		case pos := <-d.position:
-			state("remote_queued:" + strconv.FormatUint(uint64(pos), 10))
+			if !fileOffered {
+				state("remote_queued:" + strconv.FormatUint(uint64(pos), 10))
+				if pos > 0 {
+					// A confirmed queue position is a response, even if the queue is long.
+					lastPosition = pos
+					timer.Reset(limits.queue)
+				}
+			}
+		case <-d.offered:
+			fileOffered = true
+			state("file_connecting")
+			timer.Reset(limits.file)
 		case err := <-d.failed:
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			return errors.New("peer queue timed out")
+			if fileOffered {
+				return &DownloadError{"The peer accepted the file request but did not establish a file connection.", context.DeadlineExceeded}
+			}
+			if lastPosition > 0 {
+				return &DownloadError{fmt.Sprintf("The peer stopped responding to queue checks (last position %d).", lastPosition), context.DeadlineExceeded}
+			}
+			return &DownloadError{"The peer did not confirm a queue position or start the file transfer.", context.DeadlineExceeded}
 		}
 	}
 }
@@ -136,8 +202,10 @@ func (c *Client) transferRequest(p *peer, d *protocol.Decoder) {
 	c.mu.Lock()
 	dl := c.downloads[source{p.name, path}]
 	reason := "Cancelled"
-	if dl != nil && size == uint64(dl.size) && c.incoming[key] == nil {
-		delete(c.incoming, transferToken{p.name, dl.token})
+	if dl != nil && size == uint64(dl.size) && (c.incoming[key] == nil || c.incoming[key] == dl) {
+		if previous := (transferToken{p.name, dl.token}); c.incoming[previous] == dl {
+			delete(c.incoming, previous)
+		}
 		dl.token, dl.ip = t, remoteIP(p)
 		c.incoming[key] = dl
 		reason = ""
@@ -146,7 +214,79 @@ func (c *Client) transferRequest(p *peer, d *protocol.Decoder) {
 		dl.fail(ErrChanged)
 	}
 	c.mu.Unlock()
-	_ = sendTransferReply(p, t, reason)
+	if err := sendTransferReply(p, t, reason); reason == "" {
+		if err != nil {
+			dl.fail(&DownloadError{"The peer connection closed while accepting its file transfer offer.", err})
+			return
+		}
+		select {
+		case dl.offered <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// A few peers send their physical file path in a failure message instead of the
+// advertised share alias. Match only an unambiguous directory/file suffix from
+// the same peer, and never use this fallback to accept file data.
+func (c *Client) failedDownloadLocked(user, path string) *download {
+	if d := c.downloads[source{user, path}]; d != nil {
+		return d
+	}
+	remote := strings.ReplaceAll(path, "/", "\\")
+	absolute := strings.HasPrefix(remote, "\\") || (len(remote) >= 3 && remote[1] == ':' && remote[2] == '\\')
+	var match *download
+	for key, d := range c.downloads {
+		if key.user != user {
+			continue
+		}
+		requested := strings.ReplaceAll(key.path, "/", "\\")
+		if requested != remote {
+			root, suffix, ok := strings.Cut(requested, "\\")
+			if !ok || !strings.Contains(suffix, "\\") || (!absolute && !strings.HasPrefix(root, "@@")) {
+				continue
+			}
+			if !strings.HasSuffix(remote, "\\"+suffix) {
+				continue
+			}
+		}
+		if match != nil {
+			return nil
+		}
+		match = d
+	}
+	return match
+}
+
+func peerDenial(reason string) error {
+	message := "The peer denied this file without a recognized reason."
+	reason = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(reason)), ".")
+	if strings.HasPrefix(reason, "banned (") {
+		reason = "banned"
+	}
+	switch reason {
+	case "banned":
+		message = "The peer reports that you are banned from their uploads."
+	case "file not shared":
+		message = "The peer replied “File not shared.” The file may be unavailable or access restricted."
+	case "file read error", "remote file error":
+		message = "The peer could not read the file on their storage."
+	case "too many files":
+		message = "The peer rejected the file because their upload queue file-count limit was reached."
+	case "too many megabytes":
+		message = "The peer rejected the file because their upload queue size limit was reached."
+	case "pending shutdown":
+		message = "The peer is shutting down and declined the file request."
+	case "cancelled", "canceled":
+		message = "The peer canceled the file request."
+	case "disallowed extension":
+		message = "The peer does not allow downloads of this file type."
+	case "queued":
+		message = "The peer declined the file request with a queued response."
+	case "complete":
+		message = "The peer reported that the requested upload is already complete."
+	}
+	return &DownloadError{message, ErrDenied}
 }
 func sendTransferReply(p *peer, t uint32, reason string) error {
 	var b protocol.Encoder

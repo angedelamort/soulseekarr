@@ -25,10 +25,11 @@ func TestTransferCountsKeepAlbumActiveBetweenFiles(t *testing.T) {
 		{Status: "remote_queued", Files: []app.JobFile{{Status: "remote_queued"}}},
 		{Status: "remote_queued", Files: []app.JobFile{{Status: "completed"}, {Status: "remote_queued"}}},
 		{Status: "negotiating", Files: []app.JobFile{{Status: "completed"}, {Status: "queued"}}},
+		{Status: "file_connecting", Files: []app.JobFile{{Status: "file_connecting"}}},
 		{Status: "queued", Files: []app.JobFile{{Status: "completed"}, {Status: "queued"}}},
 	}
-	if got := transferCounts(jobs); got.Active != 2 || got.Queued != 2 {
-		t.Fatalf("expected two active and two queued jobs, got %+v", got)
+	if got := transferCounts(jobs); got.Active != 3 || got.Queued != 2 {
+		t.Fatalf("expected three active and two queued jobs, got %+v", got)
 	}
 }
 

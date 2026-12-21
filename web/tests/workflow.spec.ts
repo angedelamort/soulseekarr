@@ -101,6 +101,44 @@ test('queues one specific search result with its row icon', async ({ page }) => 
   await page.getByRole('link', { name: 'View transfer' }).click()
   const detail = page.getByRole('region', { name: 'Transfer details' })
   await expect(detail.getByText('1 of 1 files complete')).toBeVisible({ timeout: 12000 })
+  await detail.getByRole('button', { name: job.files[0].path, exact: true }).click()
+  const browse = page.getByRole('region', { name: 'Shares from needlecraft' })
+  await expect(browse.getByRole('navigation', { name: 'Remote folder' }).getByRole('button', { name: 'Night Atlas' })).toHaveAttribute('aria-current', 'location')
+})
+
+test('opens the peer and individual remote folders from transfer details', async ({ page }) => {
+  const now = new Date().toISOString()
+  const folders = ['0/aespa/LEMONADE (2026) (d685037e-a15f-4cd1-8bad-16225120fa58)', '0/aespa/Bonus tracks']
+  const job: Job = {
+    id: 'failed-album-fixture', title: 'LEMONADE', peer: 'semicolon7645', destination_profile: 'music',
+    status: 'failed', directory: 'album', created_at: now, updated_at: now,
+    files: ['First.flac', 'Second.flac', 'Bonus.flac'].map((name, i) => ({
+      id: String(i), name, peer: 'semicolon7645', path: folders[i === 2 ? 1 : 0] + '/' + name, folder: folders[i === 2 ? 1 : 0],
+      format: 'flac', size: 1024, bitrate: null, duration: null, sample_rate: null, bit_depth: null,
+      free_slot: true, speed: null, queue: null, attempts: 1,
+      status: i === 2 ? 'failed' : 'completed', downloaded_bytes: i === 2 ? 0 : 1024, bytes_per_second: 0,
+    })),
+  }
+  await page.route('**/api/v1/transfers?limit=100&group=all', route => route.fulfill({ json: {
+    items: [job], total: 1, counts: { all: 1, active: 0, queued: 0, completed: 0, needs_attention: 1, history: 0, outgoing: 0 },
+  } }))
+  await page.route('**/api/v1/browse', route => {
+    expect(route.request().postDataJSON()).toEqual({ peer: job.peer })
+    return route.fulfill({ json: { id: 'browse-fixture', peer: job.peer, status: 'completed', files: job.files, created_at: now } })
+  })
+  await page.goto('/#transfers/' + job.id)
+  const detail = page.getByRole('region', { name: 'Transfer details' })
+  const browse = page.getByRole('region', { name: 'Shares from ' + job.peer })
+  const crumbs = browse.getByRole('navigation', { name: 'Remote folder' })
+  await detail.getByRole('button', { name: folders[0], exact: true }).click()
+  await expect(crumbs.getByRole('button', { name: folders[0].split('/').at(-1), exact: true })).toHaveAttribute('aria-current', 'location')
+  await expect(page.getByRole('link', { name: 'Browse', exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.goBack()
+  await detail.getByRole('button', { name: folders[1], exact: true }).click()
+  await expect(crumbs.getByRole('button', { name: 'Bonus tracks', exact: true })).toHaveAttribute('aria-current', 'location')
+  await page.goBack()
+  await detail.getByRole('button', { name: job.peer, exact: true }).click()
+  await expect(crumbs.getByRole('button', { name: 'Shared folders', exact: true })).toHaveAttribute('aria-current', 'location')
 })
 
 test('cancels a paused download directly from the queue', async ({ page }) => {
@@ -214,6 +252,8 @@ test('keeps the active album and its details in place between files', async ({ p
   await expect(page.locator('.rate')).toHaveText('↓ 0 B/s')
   job.files[1].status = 'remote_queued'
   await update('remote_queued', 'Waiting on peer')
+  job.files[1].status = 'file_connecting'
+  await update('file_connecting', 'Opening file connection')
   Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: 512, bytes_per_second: 512 })
   await update('transferring', 'Downloading')
   await expect(detail.getByRole('button', { name: 'Content', exact: true })).toHaveAttribute('aria-pressed', 'true')

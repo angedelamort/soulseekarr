@@ -395,15 +395,15 @@ func (c *Client) peerMessage(p *peer, code uint32, b []byte) {
 		if d.Err != nil {
 			return
 		}
+		var failure error = &DownloadError{message: "The peer reported that its upload failed."}
+		if code == 50 {
+			failure = peerDenial(d.String())
+		}
 		c.mu.Lock()
-		dl := c.downloads[source{p.name, path}]
+		dl := c.failedDownloadLocked(p.name, path)
 		c.mu.Unlock()
 		if dl != nil {
-			if code == 50 {
-				dl.fail(ErrDenied)
-			} else {
-				dl.fail(errors.New("upload interrupted by peer"))
-			}
+			dl.fail(failure)
 		}
 	case 51:
 		c.queuePosition(p, d)

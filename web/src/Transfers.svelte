@@ -2,11 +2,11 @@
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat } from './model'
-  import type { Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
+  import type { BrowseTarget, Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
 
-  let { selectedJob, revision, showError, notify, find, select, onPlay }: {
+  let { selectedJob, revision, showError, notify, find, select, onPlay, onBrowse }: {
     selectedJob: string; revision: number; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
-    select: (id: string) => void; onPlay: (track: PlayerTrack) => void
+    select: (id: string) => void; onPlay: (track: PlayerTrack) => void; onBrowse: (target: BrowseTarget) => void
   } = $props()
 
   const groups: { id: TransferGroup; label: string }[] = [
@@ -86,13 +86,14 @@
     if (status === 'paused') return 'pause'
     if (status === 'canceled') return 'close'
     if (status === 'transferring') return 'Transfers'
-    if (status === 'negotiating' || status === 'verifying') return 'refresh'
+    if (status === 'negotiating' || status === 'file_connecting' || status === 'verifying') return 'refresh'
     return 'clock'
   }
   function peerStatus(j: Job) {
     if (j.status === 'transferring') return 'Transferring'
     if (j.status === 'negotiating') return 'Connecting'
-    if (j.status === 'remote_queued') return 'Waiting in peer queue'
+    if (j.status === 'file_connecting') return 'Peer accepted the request'
+    if (j.status === 'remote_queued') return j.queue_position ? 'Waiting in peer queue' : 'Awaiting peer response'
     return 'Unknown'
   }
   function chooseTab(group: TransferGroup) {
@@ -215,7 +216,7 @@
 {/snippet}
 
 {#snippet statusBadge(status: string, label: string, outgoing = false)}
-  <span class="transfer-status" data-status={status}><Icon name={outgoing && status === 'transferring' ? 'upload' : statusIcon(status)} size={15} /><span>{label}</span></span>
+  <span class="transfer-status" data-status={status} title={label}><Icon name={outgoing && status === 'transferring' ? 'upload' : statusIcon(status)} size={15} /><span>{label}</span></span>
 {/snippet}
 
 <div class="transfer-page">
@@ -315,7 +316,7 @@
                 <dt>Last updated</dt><dd>{date.format(new Date(j.updated_at))}</dd>
               </dl></div>
               <div><h3>Peer</h3><dl>
-                <dt>Username</dt><dd>{j.peer}</dd>
+                <dt>Username</dt><dd><button type="button" class="text-button" title={'Browse ' + j.peer} onclick={() => onBrowse({ peer: j.peer, folder: '' })}>{j.peer}</button></dd>
                 <dt>Peer status</dt><dd>{peerStatus(j)}</dd>
                 <dt>Queue position</dt><dd>{j.queue_position ?? '—'}</dd>
                 {#if j.files[0]?.speed != null}<dt>Reported speed</dt><dd>{bytes(j.files[0].speed)}/s</dd>{/if}
@@ -326,7 +327,16 @@
                 <dt>Type</dt><dd>{j.files.length === 1 ? 'File' : 'Folder'}</dd>
                 <dt>Files complete</dt><dd>{fileCount} / {j.files.length}</dd>
                 <dt>Destination</dt><dd>{title(j.destination_profile)}</dd>
-                <dt>Remote {j.files.length === 1 ? 'file' : 'folder'}</dt><dd>{j.files.length === 1 ? j.files[0].path : [...new Set(j.files.map(f => f.folder))].join(', ') || '—'}</dd>
+                <dt>Remote {j.files.length === 1 ? 'file' : 'folder'}</dt>
+                <dd>
+                  {#if j.files.length === 1}
+                    <button type="button" class="text-button" title="Browse containing folder" onclick={() => onBrowse({ peer: j.peer, folder: j.files[0].folder })}>{j.files[0].path}</button>
+                  {:else}
+                    {#each [...new Set(j.files.map(f => f.folder))] as folder (folder)}
+                      <div><button type="button" class="text-button" title="Browse remote folder" onclick={() => onBrowse({ peer: j.peer, folder })}>{folder || 'Shared folders'}</button></div>
+                    {:else}—{/each}
+                  {/if}
+                </dd>
                 <dt>Download folder</dt><dd>{j.directory || '—'}</dd>
               </dl></div>
             </div>
@@ -377,7 +387,7 @@
                   <dt>Added</dt><dd>{date.format(new Date(u.created_at))}</dd>
                 </dl></div>
                 <div><h3>Peer</h3><dl>
-                  <dt>Username</dt><dd>{u.peer}</dd>
+                  <dt>Username</dt><dd><button type="button" class="text-button" title={'Browse ' + u.peer} onclick={() => onBrowse({ peer: u.peer, folder: '' })}>{u.peer}</button></dd>
                   <dt>Peer status</dt><dd>{u.status === 'transferring' ? 'Receiving file' : u.status === 'negotiating' ? 'Connecting' : 'Unknown'}</dd>
                   <dt>Queue position</dt><dd>{u.queue_position ?? '—'}</dd>
                 </dl></div>

@@ -143,7 +143,7 @@ func (s *Service) loadJobs() error {
 }
 func active(state string) bool {
 	switch state {
-	case "negotiating", "remote_queued", "transferring", "verifying":
+	case "negotiating", "remote_queued", "file_connecting", "transferring", "verifying":
 		return true
 	}
 	return false
@@ -673,13 +673,21 @@ func (s *Service) runJob(ctx context.Context, id string) {
 				return true
 			}
 			retry := false
+			var failure *engine.DownloadError
 			switch {
 			case errors.Is(err, engine.ErrChanged):
 				j.Error = "The peer reported a different file size. Search again to select the updated file."
+			case errors.Is(err, errDisk):
+				j.Error = errDisk.Error()
+			case errors.Is(err, errStorage):
+				j.Error = errStorage.Error()
+			case errors.Is(err, errFinalize):
+				j.Error = errFinalize.Error()
+			case errors.As(err, &failure):
+				j.Error = failure.Error()
+				retry = !errors.Is(err, engine.ErrDenied)
 			case errors.Is(err, engine.ErrDenied):
 				j.Error = "The peer denied this file. Check the peer’s share or select another source."
-			case errors.Is(err, errDisk), errors.Is(err, errStorage), errors.Is(err, errFinalize):
-				j.Error = err.Error()
 			default:
 				j.Error = "The peer connection ended before the file was complete."
 				retry = true

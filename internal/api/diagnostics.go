@@ -60,7 +60,7 @@ type checkRun struct {
 
 func transferGroup(j app.Job) string {
 	switch j.Status {
-	case "negotiating", "transferring", "verifying":
+	case "negotiating", "file_connecting", "transferring", "verifying":
 		return "active"
 	case "remote_queued":
 		if slices.ContainsFunc(j.Files, func(f app.JobFile) bool { return f.Status == "completed" }) {

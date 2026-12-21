@@ -215,7 +215,7 @@ label.destination { display: flex; align-items: center; gap: 8px; }
 .transfer-status span { overflow: hidden; text-overflow: ellipsis; }
 .transfer-status[data-status="transferring"], .transfer-status[data-status="completed"] { color: var(--mint); }
 .transfer-status[data-status="failed"] { color: #f2a18f; }
-.transfer-status[data-status="retry_wait"], .transfer-status[data-status="remote_queued"], .transfer-status[data-status="negotiating"] { color: var(--amber); }
+.transfer-status[data-status="retry_wait"], .transfer-status[data-status="remote_queued"], .transfer-status[data-status="negotiating"], .transfer-status[data-status="file_connecting"] { color: var(--amber); }
 .transfer-progress { display: grid; grid-template-columns: minmax(0,1fr) 46px; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; font-size: .81rem; }
 .transfer-progress span { text-align: right; color: var(--muted); }
 .transfer-progress progress { height: 8px; margin: 0; }
@@ -241,6 +241,7 @@ label.destination { display: flex; align-items: center; gap: 8px; }
 .transfer-facts dl { display: grid; grid-template-columns: minmax(84px,.8fr) minmax(0,1.25fr); gap: 6px 10px; margin: 0; font-size: .88rem; }
 .transfer-facts dt { color: var(--muted); }
 .transfer-facts dd { margin: 0; overflow-wrap: anywhere; }
+.transfer-facts .text-button { display: inline-block; min-height: 0; max-width: 100%; padding: 0; border: 0; font-weight: inherit; text-align: left; overflow-wrap: anywhere; text-decoration: underline; }
 .transfer-error { margin: 0; }
 .transfer-content { display: grid; grid-template-rows: auto minmax(0,1fr); }
 .transfer-content-toolbar { padding: 7px 12px; color: var(--muted); font-size: .88rem; }
