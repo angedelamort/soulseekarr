@@ -21,7 +21,7 @@ export type Result = FileInfo & QueuedSource & {
   speed: number | null
   queue: number | null
 }
-export type Search = { id: string; query: string; count: number; status: string; partial_reason?: string }
+export type Search = { id: string; query: string; peer?: string; count: number; status: string; partial_reason?: string }
 export type Page = { items: Result[]; next_cursor?: string; total: number; revision: number; search: Search }
 export type Filters = {
   extensions?: string[]
@@ -33,8 +33,11 @@ export type Filters = {
   min_speed?: number
   max_queue?: number
   free_slots?: boolean
+  peer?: string
 }
-export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string }
+export type LocalSource = { kind: 'download' | 'share'; job_id?: string; file_id?: string; path?: string; modified_at?: string }
+export type LocalMatch = { source: LocalSource; file: Result }
+export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string; source_id?: string; local_source?: LocalSource }
 export type Job = {
   id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;
   error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]; archived?: boolean; priority_file?: string
@@ -151,6 +154,9 @@ export function fileAction(jobStatus?: string, fileStatus?: string) {
 }
 export function retryFile(job: string, file: string) {
   return api<Job>('/transfers/' + encodeURIComponent(job) + '/files/' + encodeURIComponent(file) + '/retry', 'POST')
+}
+export function fileSourcePath(job: string, file: string) {
+  return '/transfers/' + encodeURIComponent(job) + '/files/' + encodeURIComponent(file)
 }
 export function availability(r: Result) {
   return r.free_slot ? 'Free slot' : r.queue !== null ? 'Queue reported · ' + r.queue : 'Unknown'

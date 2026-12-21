@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
+  import MatchSource from './MatchSource.svelte'
   import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat, fileAction, retryFile } from './model'
   import type { BrowseTarget, Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
 
-  let { selectedJob, revision, showError, notify, find, select, onPlay, onBrowse }: {
-    selectedJob: string; revision: number; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
+  let { selectedJob, revision, online, showError, notify, find, select, onPlay, onBrowse }: {
+    selectedJob: string; revision: number; online: boolean; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
     select: (id: string) => void; onPlay: (track: PlayerTrack) => void; onBrowse: (target: BrowseTarget) => void
   } = $props()
 
@@ -34,12 +35,15 @@
   let loading = $state(true)
   let clearing = $state(false)
   let pending = $state<string[]>([])
+  let matching = $state<{ job: string; file: string }>()
+  let matchingJob = $derived(jobs.find(j => j.id === matching?.job))
+  let matchingFile = $derived(matchingJob?.files.find(f => f.id === matching?.file))
   let focused = $derived(jobs.find(j => j.id === selectedJob))
   let focusedUpload = $derived(uploads.find(u => u.id === selectedJob))
   let visible = $derived.by((): TransferRow[] => tab === 'outgoing'
     ? uploads.map(u => ({ id: u.id, name: uploadName(u), peer: u.peer, size: u.size, transferred: u.uploaded_bytes, speed: u.bytes_per_second,
         status: u.status, label: uploadStatus(u), files: `${u.uploaded_bytes === u.size && u.status === 'verifying' ? 1 : 0}/1`, date: u.created_at }))
-    : jobs.filter(j => matches(j, tab)).map(j => ({ id: j.id, name: j.title, peer: j.peer, size: total(j), transferred: done(j), speed: rate(j),
+    : jobs.filter(j => matches(j, tab)).map(j => ({ id: j.id, name: j.title, peer: peerLabel(j), size: total(j), transferred: done(j), speed: rate(j),
         status: j.status, label: jobStatus(j), files: `${completedFiles(j)}/${j.files.length}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
   let request = 0
   let applied = 0
@@ -50,7 +54,21 @@
   }
   function play(j: Job, f: JobFile) {
     if (f.status !== 'completed' || !playableFormat(f.format)) return
-    onPlay({ job: j.id, file: f.id, title: f.name, peer: j.peer, format: f.format })
+    onPlay({ job: j.id, file: f.id, title: f.name, peer: f.peer || j.peer, format: f.format })
+  }
+  function peersFor(j: Job) { return [...new Set(j.files.filter(f => !f.local_source).map(f => f.peer || j.peer))] }
+  function peerLabel(j: Job) {
+    const peers = peersFor(j)
+    const local = j.files.some(f => f.local_source)
+    if (!peers.length) return local ? 'Local files' : j.peer
+    if (peers.length === 1 && !local) return peers[0]
+    return peers.length + (peers.length === 1 ? ' peer' : ' peers') + (local ? ' + local' : '')
+  }
+  function currentFile(j: Job) {
+    return j.files.find(f => ['negotiating', 'remote_queued', 'file_connecting', 'transferring', 'verifying'].includes(f.status)) || j.files.find(f => f.id === j.priority_file) || j.files.find(f => f.status !== 'completed') || j.files[0]
+  }
+  function remoteFolders(j: Job) {
+    return [...new Map(j.files.filter(f => !f.local_source).map(f => [f.peer + '\0' + f.folder, {peer: f.peer || j.peer, folder: f.folder}])).values()]
   }
   function playable(j: Job) {
     return j.files.filter(f => f.status === 'completed' && playableFormat(f.format))
@@ -90,6 +108,7 @@
     return 'clock'
   }
   function peerStatus(j: Job) {
+    if (j.status === 'transferring' && currentFile(j)?.local_source) return 'Copying local file'
     if (j.status === 'transferring') return 'Transferring'
     if (j.status === 'negotiating') return 'Connecting'
     if (j.status === 'file_connecting') return 'Peer accepted the request'
@@ -192,6 +211,14 @@
       void load()
     } catch (e) { showError(e) }
     finally { pending = pending.filter(id => id !== j.id) }
+  }
+  function attached(updated: Job) {
+    applied = ++request
+    jobs = jobs.map(j => j.id === updated.id ? updated : j)
+    if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
+    matching = undefined
+    notify('Replacement attached to the album')
+    void load()
   }
   async function clearCompleted() {
     clearing = true
@@ -299,6 +326,7 @@
         {@const j = focused}
         {@const fileCount = completedFiles(j)}
         {@const speed = rate(j)}
+        {@const sourceFile = currentFile(j)}
         {#if detailTab === 'General'}
           <div class="transfer-general transfer-detail-body">
             {#if j.error}<p class="alert transfer-error">{j.error}</p>{/if}
@@ -316,11 +344,11 @@
                 <dt>Last updated</dt><dd>{date.format(new Date(j.updated_at))}</dd>
               </dl></div>
               <div><h3>Peer</h3><dl>
-                <dt>Username</dt><dd><button type="button" class="text-button" title={'Browse ' + j.peer} onclick={() => onBrowse({ peer: j.peer, folder: '' })}>{j.peer}</button></dd>
+                <dt>Username</dt><dd>{#each peersFor(j) as peer}<div><button type="button" class="text-button" title={'Browse ' + peer} onclick={() => onBrowse({ peer, folder: '' })}>{peer}</button></div>{:else}Local files{/each}{#if j.files.some(f => f.local_source) && peersFor(j).length}<small>Local files also assigned</small>{/if}</dd>
                 <dt>Peer status</dt><dd>{peerStatus(j)}</dd>
                 <dt>Queue position</dt><dd>{j.queue_position ?? '—'}</dd>
-                {#if j.files[0]?.speed != null}<dt>Reported speed</dt><dd>{bytes(j.files[0].speed)}/s</dd>{/if}
-                {#if j.files[0]?.free_slot != null}<dt>Reported slot</dt><dd>{j.files[0].free_slot ? 'Available' : 'Busy'}</dd>{/if}
+                {#if sourceFile?.speed != null}<dt>Reported speed</dt><dd>{bytes(sourceFile.speed)}/s</dd>{/if}
+                {#if sourceFile?.free_slot != null}<dt>Reported slot</dt><dd>{sourceFile.free_slot ? 'Available' : 'Busy'}</dd>{/if}
                 {#if j.next_retry_at}<dt>Next retry</dt><dd>{date.format(new Date(j.next_retry_at))}</dd>{/if}
               </dl></div>
               <div><h3>Files &amp; destination</h3><dl>
@@ -329,11 +357,11 @@
                 <dt>Destination</dt><dd>{title(j.destination_profile)}</dd>
                 <dt>Remote {j.files.length === 1 ? 'file' : 'folder'}</dt>
                 <dd>
-                  {#if j.files.length === 1}
-                    <button type="button" class="text-button" title="Browse containing folder" onclick={() => onBrowse({ peer: j.peer, folder: j.files[0].folder })}>{j.files[0].path}</button>
+                  {#if j.files.length === 1 && !j.files[0].local_source}
+                    <button type="button" class="text-button" title="Browse containing folder" onclick={() => onBrowse({ peer: j.files[0].peer || j.peer, folder: j.files[0].folder })}>{j.files[0].path}</button>
                   {:else}
-                    {#each [...new Set(j.files.map(f => f.folder))] as folder (folder)}
-                      <div><button type="button" class="text-button" title="Browse remote folder" onclick={() => onBrowse({ peer: j.peer, folder })}>{folder || 'Shared folders'}</button></div>
+                    {#each remoteFolders(j) as source (source.peer + '\0' + source.folder)}
+                      <div><button type="button" class="text-button" title={'Browse ' + source.peer + ' folder'} onclick={() => onBrowse(source)}>{source.folder || 'Shared folders'}</button></div>
                     {:else}—{/each}
                   {/if}
                 </dd>
@@ -355,14 +383,15 @@
                   {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed')) as f (f.id)}
                     {@const nextAction = fileAction(j.status, f.status)}
                     <tr class="content-file" class:downloaded={f.status === 'completed'}>
-                      <td class="content-name"><span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>{#if f.error}<small class="file-error">{f.error}</small>{/if}</td>
+                      <td class="content-name"><span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>{#if f.source_id}<small class="replacement-source" title={f.path}>Source · {f.peer}</small>{/if}{#if f.error}<small class="file-error">{f.error}</small>{/if}</td>
                       <td class="content-size numeric">{bytes(f.size)}</td>
                       <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Progress for ' + f.name)}</td>
                       <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if j.priority_file === f.id && f.status === 'queued'}<small>Next file</small>{/if}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
                       <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
                       <td class="content-actions"><div class="job-actions">
                         {#if nextAction}<button type="button" class="icon-button" disabled={pending.includes(j.id)} aria-label={nextAction + ' ' + f.name} title={nextAction + ' ' + f.name} onclick={() => action(j, 'retry-file', f)}><Icon name={nextAction === 'Retry file' ? 'refresh' : 'Transfers'} size={15} /></button>{/if}
-                        {#if f.status === 'failed'}<button class="text-button" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}>Find this file</button>{/if}
+                        {#if f.status !== 'completed' && j.status !== 'canceled' && j.status !== 'completed'}<button class="text-button" aria-label={'Match another version of ' + f.name} onclick={() => matching = { job: j.id, file: f.id }}>Match another version</button>{/if}
+                        {#if f.status === 'failed'}<button class="icon-button" aria-label="Find this file" title="Search normally" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}><Icon name="Search" size={15} /></button>{/if}
                         {#if f.status === 'completed' && playableFormat(f.format)}<button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={15} /></button>{/if}
                       </div></td>
                     </tr>
@@ -421,3 +450,6 @@
     {/if}
   </div>
 </div>
+{#if matching && matchingJob && matchingFile}
+  {#key matching.job + ':' + matching.file}<MatchSource job={matchingJob} file={matchingFile} {online} onClose={() => matching = undefined} onAttached={attached} />{/key}
+{/if}

@@ -256,7 +256,7 @@
         {#if status?.transfer_window?.scheduled && !status.transfer_window.allowed}
           <div class="panel schedule-notice row spread wrap"><span><strong>Paused by weekly schedule</strong> <small>Queued downloads wait for an allowed hour.</small></span><a href="#settings/schedule">Edit schedule</a></div>
         {/if}
-        <Transfers {selectedJob} {revision} {showError} {notify} {find} select={viewJob} onPlay={playTrack} onBrowse={openBrowse} />
+        <Transfers {selectedJob} {revision} {online} {showError} {notify} {find} select={viewJob} onPlay={playTrack} onBrowse={openBrowse} />
       {:else if section === 'Shares'}
         <div class="stack share-page">
           <ShareFolders view={shares} demo={status?.session.state === 'demo'} {notify} {showError} onSaved={loadShares} />

@@ -398,6 +398,32 @@ func TestDemoRejectsSoulseekConnect(t *testing.T) {
 	call(t, h, "PUT", "/api/v1/settings/soulseek", map[string]string{"username": "adlm_test", "password": "fixture-password"}, 400, admin)
 }
 
+func TestUserSearchReturnsOnlyNamedPeer(t *testing.T) {
+	h, _ := testServer(t, true)
+	admin := map[string]string{"Authorization": "Bearer fixture-admin-key"}
+	search := result[app.SearchInfo](t, call(t, h, "POST", "/api/v1/searches", app.SearchRequest{Query: "Meridian", Peer: "needlecraft"}, 202, admin))
+	if search.Peer != "needlecraft" {
+		t.Fatalf("search peer = %q", search.Peer)
+	}
+	var page app.Page
+	eventually(t, func() bool {
+		page = result[app.Page](t, call(t, h, "GET", "/api/v1/searches/"+search.ID+"/results?limit=20", nil, 200, admin))
+		return page.Total > 0
+	})
+	if page.Total == 0 {
+		t.Fatal("expected results from the named peer")
+	}
+	for _, item := range page.Items {
+		if item.Peer != "needlecraft" {
+			t.Fatalf("unexpected peer %q", item.Peer)
+		}
+	}
+	filtered := result[app.Page](t, call(t, h, "GET", "/api/v1/searches/"+search.ID+"/results?limit=20&filters=%7B%22peer%22%3A%22archivist%22%7D", nil, 200, admin))
+	if filtered.Total != 0 {
+		t.Fatalf("peer filter kept %d results", filtered.Total)
+	}
+}
+
 func TestLidarrDoesNotForwardCredentialsOnRedirect(t *testing.T) {
 	h, _ := testServer(t, true)
 	var received atomic.Int32

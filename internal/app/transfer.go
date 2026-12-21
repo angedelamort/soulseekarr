@@ -25,9 +25,10 @@ import (
 const maxJobs = 2000
 
 var (
-	errDisk     = errors.New("Download storage has insufficient free space.")
-	errStorage  = errors.New("Download storage is unavailable or cannot be written.")
-	errFinalize = errors.New("Could not finalize the file. Check that both download folders are on the same writable filesystem.")
+	errDisk        = errors.New("Download storage has insufficient free space.")
+	errStorage     = errors.New("Download storage is unavailable or cannot be written.")
+	errFinalize    = errors.New("Could not finalize the file. Check that both download folders are on the same writable filesystem.")
+	errLocalSource = errors.New("The selected local file is missing, has changed, or could not be read.")
 )
 
 type QueueRequest struct {
@@ -65,12 +66,15 @@ type storedJob struct {
 }
 type JobFile struct {
 	Result
-	Local    string `json:"local_name"`
-	Bytes    int64  `json:"downloaded_bytes"`
-	Status   string `json:"status"`
-	Attempts int    `json:"attempts"`
-	Rate     int64  `json:"bytes_per_second"`
-	Error    string `json:"error,omitempty"`
+	Local          string       `json:"local_name"`
+	Bytes          int64        `json:"downloaded_bytes"`
+	Status         string       `json:"status"`
+	Attempts       int          `json:"attempts"`
+	Rate           int64        `json:"bytes_per_second"`
+	Error          string       `json:"error,omitempty"`
+	SourceID       string       `json:"source_id,omitempty"`
+	LocalSource    *LocalSource `json:"local_source,omitempty"`
+	StagingVersion int          `json:"staging_version,omitempty"`
 }
 
 func (s *Service) loadJobs() error {
@@ -248,7 +252,7 @@ func (s *Service) queueSelection(destination, subdir, key, hash string, resolve 
 				continue
 			}
 			for _, f := range old.Files {
-				if r.ID == f.ID {
+				if r.ID == f.ID || r.ID == f.SourceID {
 					return Job{}, fmt.Errorf("%w: files are already queued", ErrConflict)
 				}
 			}
@@ -359,16 +363,23 @@ func (s *Service) QueuedSources(peer string) map[string]QueuedSource {
 	defer s.transferMu.Unlock()
 	out := make(map[string]QueuedSource)
 	for _, j := range s.jobs {
-		if j.Status == "completed" || j.Status == "canceled" || (peer != "" && j.Peer != peer) {
+		if j.Status == "completed" || j.Status == "canceled" {
 			continue
 		}
 		for _, f := range j.Files {
-			if old := s.jobs[out[f.ID].QueuedJob]; old != nil {
-				if old.Created.After(j.Created) || (old.Created.Equal(j.Created) && old.ID < j.ID) {
+			ids := make([]string, 0, 2)
+			if peer == "" || peer == j.Peer {
+				ids = append(ids, f.ID)
+			}
+			if f.SourceID != "" && f.LocalSource == nil && (peer == "" || peer == f.Peer) {
+				ids = append(ids, f.SourceID)
+			}
+			for _, id := range ids {
+				if old := s.jobs[out[id].QueuedJob]; old != nil && (old.Created.After(j.Created) || (old.Created.Equal(j.Created) && old.ID < j.ID)) {
 					continue
 				}
+				out[id] = QueuedSource{QueuedJob: j.ID, QueuedJobStatus: j.Status, QueuedFileStatus: f.Status}
 			}
-			out[f.ID] = QueuedSource{QueuedJob: j.ID, QueuedJobStatus: j.Status, QueuedFileStatus: f.Status}
 		}
 	}
 	return out
@@ -469,16 +480,7 @@ func (s *Service) RetryFile(id, fileID string) (Job, error) {
 		return Job{}, ErrConflict
 	}
 	v := cloneJob(j)
-	v.Status, v.PriorityFile = "queued", fileID
-	v.QueuePosition, v.NextRetry, v.Error = nil, nil, ""
-	for i := range v.Files {
-		f := &v.Files[i]
-		if f.Status != "completed" && f.Status != "failed" {
-			f.Status, f.Rate = "queued", 0
-		}
-	}
-	v.Files[index].Status, v.Files[index].Attempts, v.Files[index].Error, v.Files[index].Rate = "queued", 0, "", 0
-	v.Updated = time.Now().UTC()
+	prepareFileRetry(&v, index)
 	if err := s.save(&v); err != nil {
 		return Job{}, err
 	}
@@ -486,6 +488,19 @@ func (s *Service) RetryFile(id, fileID string) (Job, error) {
 	s.Events.Publish("transfer.updated", id, nil)
 	s.signal()
 	return cloneJob(j), nil
+}
+
+func prepareFileRetry(j *Job, index int) {
+	j.Status, j.PriorityFile = "queued", j.Files[index].ID
+	j.QueuePosition, j.NextRetry, j.Error = nil, nil, ""
+	for i := range j.Files {
+		f := &j.Files[i]
+		if f.Status != "completed" && f.Status != "failed" {
+			f.Status, f.Rate = "queued", 0
+		}
+	}
+	j.Files[index].Status, j.Files[index].Attempts, j.Files[index].Error, j.Files[index].Rate = "queued", 0, "", 0
+	j.Updated = time.Now().UTC()
 }
 
 func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job, error) {
@@ -562,8 +577,10 @@ func (s *Service) Discard(id string) (Job, error) {
 		if v.Files[i].Status == "completed" {
 			continue
 		}
-		if err = root.Remove(partName(id, i)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return Job{}, errStorage
+		for version := 0; version <= v.Files[i].StagingVersion; version++ {
+			if err = root.Remove(versionedPartName(id, i, version)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return Job{}, errStorage
+			}
 		}
 		v.Files[i].Bytes = 0
 	}
@@ -593,13 +610,13 @@ func (s *Service) scheduler() {
 		state := s.Network.Status().State
 		s.transferMu.Lock()
 		s.applyTransferWindow(time.Now(), false)
-		if !s.transfersAllowed || (state != "connected" && state != "demo") {
+		if !s.transfersAllowed {
 			s.transferMu.Unlock()
 			continue
 		}
 		peers := map[string]int{}
-		for id := range s.running {
-			peers[s.jobs[id].Peer]++
+		for _, peer := range s.runningPeers {
+			peers[peer]++
 		}
 		ordered := make([]*Job, 0)
 		for id, j := range s.jobs {
@@ -612,13 +629,15 @@ func (s *Service) scheduler() {
 			if len(s.running) >= s.traffic.Limits.MaxDownloads || s.ctx.Err() != nil {
 				break
 			}
-			if peers[j.Peer] >= s.traffic.Limits.MaxPerPeer {
+			peer := transferPeer(j, nextFileIndex(j))
+			if peer != "" && (state != "connected" && state != "demo" || peers[peer] >= s.traffic.Limits.MaxPerPeer) {
 				continue
 			}
 			ctx, cancel := context.WithCancel(s.ctx)
 			s.running[j.ID] = cancel
-			peers[j.Peer]++
-			s.spawn(func() { defer cancel(); s.runJob(ctx, j.ID) })
+			s.runningPeers[j.ID] = peer
+			peers[peer]++
+			s.spawn(func() { defer cancel(); s.runJob(ctx, j.ID, peer) })
 		}
 		s.transferMu.Unlock()
 	}
@@ -673,7 +692,19 @@ func finishJob(j *Job) {
 	}
 }
 
-func (s *Service) runJob(ctx context.Context, id string) {
+// transferPeer returns the peer reserved for the next file. Local copies do
+// not use a Soulseek connection or a peer's download slot.
+func transferPeer(j *Job, index int) string {
+	if index < 0 || j.Files[index].LocalSource != nil {
+		return ""
+	}
+	if j.Files[index].Peer != "" {
+		return j.Files[index].Peer
+	}
+	return j.Peer
+}
+
+func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 	defer func() {
 		// A stopped worker may be between files, before the next attempt starts.
 		if ctx.Err() != nil {
@@ -687,6 +718,7 @@ func (s *Service) runJob(ctx context.Context, id string) {
 		}
 		s.transferMu.Lock()
 		delete(s.running, id)
+		delete(s.runningPeers, id)
 		s.transferMu.Unlock()
 		s.signal()
 	}()
@@ -702,6 +734,18 @@ func (s *Service) runJob(ctx context.Context, id string) {
 					return false
 				}
 				finishJob(j)
+				return true
+			})
+			return
+		}
+		if transferPeer(&j, index) != reservedPeer {
+			// Yield to the scheduler when another file uses a different peer so
+			// its concurrency limit is respected as well.
+			s.updateJob(id, func(j *Job) bool {
+				if ctx.Err() != nil || j.Status == "paused" || j.Status == "canceled" {
+					return false
+				}
+				j.Status = "queued"
 				return true
 			})
 			return
@@ -735,7 +779,9 @@ func (s *Service) runJob(ctx context.Context, id string) {
 				return
 			}
 			if root, e := os.OpenRoot(jobIncompleteRoot(&j, s.IncompleteFolder())); e == nil {
-				_ = root.Remove(partName(id, index))
+				for version := 0; version <= j.Files[index].StagingVersion; version++ {
+					_ = root.Remove(versionedPartName(id, index, version))
+				}
 				root.Close()
 			}
 			continue
@@ -763,6 +809,8 @@ func (s *Service) runJob(ctx context.Context, id string) {
 				j.Error = errStorage.Error()
 			case errors.Is(err, errFinalize):
 				j.Error = errFinalize.Error()
+			case errors.Is(err, errLocalSource):
+				j.Error = errLocalSource.Error()
 			case errors.As(err, &failure):
 				j.Error = failure.Error()
 				retry = !errors.Is(err, engine.ErrDenied)
@@ -788,6 +836,13 @@ func (s *Service) runJob(ctx context.Context, id string) {
 }
 func partName(id string, index int) string { return fmt.Sprintf("%s-%03d.part", id, index) }
 
+func versionedPartName(id string, index, version int) string {
+	if version == 0 {
+		return partName(id, index)
+	}
+	return fmt.Sprintf("%s-%03d-source-%d.part", id, index, version)
+}
+
 func jobIncompleteRoot(j *Job, fallback string) string {
 	if j != nil && j.IncompleteRoot != "" {
 		return j.IncompleteRoot
@@ -809,7 +864,7 @@ func (s *Service) getFile(ctx context.Context, j Job, i int) error {
 		return errStorage
 	}
 	defer out.Close()
-	part := partName(j.ID, i)
+	part := versionedPartName(j.ID, i, f.StagingVersion)
 	final := filepath.Join(j.Directory, f.Local)
 	if err = out.MkdirAll(j.Directory, 0700); err != nil {
 		return errStorage
@@ -855,7 +910,7 @@ func (s *Service) getFile(ctx context.Context, j Job, i int) error {
 		s.Events.Publish("transfer.updated", j.ID, nil)
 	}
 	if offset < f.Size || f.Size == 0 {
-		err = s.Network.Download(ctx, j.Peer, f.File, offset, s.downloadRate.Writer(ctx, progress), func(state string) {
+		stateChange := func(state string) {
 			status, pos, _ := strings.Cut(state, ":")
 			s.updateJob(j.ID, func(j *Job) bool {
 				if ctx.Err() != nil || j.Status == "paused" || j.Status == "canceled" {
@@ -871,7 +926,13 @@ func (s *Service) getFile(ctx context.Context, j Job, i int) error {
 				}
 				return true
 			})
-		})
+		}
+		writer := s.downloadRate.Writer(ctx, progress)
+		if f.LocalSource != nil {
+			err = s.copyLocalSource(ctx, *f.LocalSource, f.Size, offset, writer, stateChange)
+		} else {
+			err = s.Network.Download(ctx, transferPeer(&j, i), f.File, offset, writer, stateChange)
+		}
 		if err != nil {
 			progress.report(progress.bytes, 0)
 			return err

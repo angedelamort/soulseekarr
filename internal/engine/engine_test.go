@@ -140,18 +140,10 @@ func (s *fixtureServer) serve(conn net.Conn) {
 			}
 		case 26:
 			token, q := d.U32(), d.String()
-			s.mu.Lock()
-			target := s.users["fixture_share"]
-			s.mu.Unlock()
-			if target != nil {
-				var out protocol.Encoder
-				out.U8(3)
-				out.U32(49)
-				out.String(name)
-				out.U32(token)
-				out.String(q)
-				_ = target.send(false, 93, out)
-			}
+			s.forwardSearch(name, "fixture_share", token, q)
+		case 42:
+			user, token, q := d.String(), d.U32(), d.String()
+			s.forwardSearch(name, user, token, q)
 		case 35:
 			published = ShareCounts{Folders: d.U32(), Files: d.U32()}
 		case 36:
@@ -175,6 +167,21 @@ func (s *fixtureServer) drop(user string) {
 	if u := s.users[user]; u != nil {
 		u.Close()
 	}
+}
+func (s *fixtureServer) forwardSearch(from, user string, token uint32, query string) {
+	s.mu.Lock()
+	target := s.users[user]
+	s.mu.Unlock()
+	if target == nil {
+		return
+	}
+	var out protocol.Encoder
+	out.U8(3)
+	out.U32(49)
+	out.String(from)
+	out.U32(token)
+	out.String(query)
+	_ = target.send(false, 93, out)
 }
 func waitState(t *testing.T, c *Client, state string) {
 	t.Helper()
@@ -489,6 +496,59 @@ func TestBrowseReconnectsAfterPeerClosesSearchConnection(t *testing.T) {
 	files, err := client.Browse(ctx, "fixture_share")
 	if err != nil || len(files) != 1 || files[0] != file {
 		t.Fatalf("browse after disconnect: %v, %v", files, err)
+	}
+}
+
+func TestAlignFolderFilesPrefixesRelativePaths(t *testing.T) {
+	files := alignFolderFiles("automated", []File{{Path: "aespa\\track.flac", Size: 4}})
+	if len(files) != 1 || files[0].Path != "automated\\aespa\\track.flac" {
+		t.Fatalf("relative folder reply: %+v", files)
+	}
+	kept := alignFolderFiles("automated", []File{{Path: "automated\\aespa\\track.flac", Size: 4}})
+	if len(kept) != 1 || kept[0].Path != "automated\\aespa\\track.flac" {
+		t.Fatalf("absolute folder reply: %+v", kept)
+	}
+}
+
+func TestUserSearchAsksOnlyNamedPeer(t *testing.T) {
+	server := newServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	file := File{Path: "Music\\aespa\\track.flac", Size: 12}
+	sharer, err := New(ctx, Options{Server: server.Addr().String(), Username: "fixture_share", Password: "fixture-password", UploadSlots: 1, AllowPrivate: true}, Hooks{
+		Shares: func() []File { return []File{file} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharer.Start()
+	defer sharer.Close()
+	replies := make(chan Reply, 2)
+	client, err := New(ctx, Options{Server: server.Addr().String(), Username: "adlm_test", Password: "fixture-password", AllowPrivate: true}, Hooks{
+		Result: func(r Reply) {
+			select {
+			case replies <- r:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Start()
+	defer client.Close()
+	waitState(t, sharer, "connected")
+	waitState(t, client, "connected")
+	if err = client.UserSearch(4242, "fixture_share", "aespa"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reply := <-replies:
+		if reply.Token != 4242 || reply.Peer != "fixture_share" || len(reply.Files) != 1 || reply.Files[0] != file {
+			t.Fatalf("unexpected user search reply: %+v", reply)
+		}
+	case <-ctx.Done():
+		t.Fatal("named peer did not answer the user search")
 	}
 }
 

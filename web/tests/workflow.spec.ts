@@ -59,6 +59,28 @@ test('shows individual track sources, browses the peer, and completes a download
   expect(failures).toEqual([])
 })
 
+test('searches one username and opens a typed remote folder', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Search Soulseek' }).fill('Meridian')
+  await page.getByRole('textbox', { name: 'Search username' }).fill('needlecraft')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: 'Select Meridian', exact: true })).toHaveCount(1)
+  await expect(page.getByText('archivist')).toHaveCount(0)
+  await expect(page.getByText('matching files from needlecraft')).toBeVisible()
+  await page.getByRole('button', { name: 'Browse needlecraft', exact: true }).click()
+  const browse = page.getByRole('region', { name: 'Shares from needlecraft' })
+  await expect(browse.getByRole('searchbox', { name: 'Filter folders and files' })).toBeVisible()
+  await browse.getByRole('navigation', { name: 'Remote folder' }).getByRole('button', { name: 'Shared folders' }).click()
+  await browse.getByRole('searchbox', { name: 'Filter folders and files' }).fill('Night')
+  await expect(browse.getByRole('button', { name: 'Music', exact: true })).toBeVisible()
+  await browse.getByRole('searchbox', { name: 'Filter folders and files' }).fill('')
+  await browse.getByRole('button', { name: 'Edit remote path' }).click()
+  await browse.getByRole('textbox', { name: 'Remote folder path' }).fill('Music\\Juniper Static\\Night Atlas')
+  await browse.getByRole('button', { name: 'Open remote folder' }).click()
+  await expect(browse.getByRole('navigation', { name: 'Remote folder' }).getByRole('button', { name: 'Night Atlas' })).toHaveAttribute('aria-current', 'location')
+  await expect(browse.getByRole('button', { name: 'Queue 02. Meridian.flac', exact: true })).toBeVisible()
+})
+
 test('shows a browse failure and refreshes the peer without a modal', async ({ page }) => {
   let first = true
   await page.route('**/api/v1/browse/*', async route => {
@@ -185,6 +207,71 @@ test('prioritizes an unfinished file from an existing browse transfer', async ({
   job.files[2].status = 'completed'
   await expect(waiting.getByRole('link', { name: 'Downloaded', exact: true })).toBeVisible()
   await expect(failure.getByRole('button', { name: 'Retry file Failed.flac' })).toBeEnabled()
+})
+
+test('matches another peer or local file to an unfinished album track', async ({ page }) => {
+  const now = new Date().toISOString()
+  const size = 75 * 1024 * 1024
+  const job: Job = {
+    id: 'match-album', title: 'aespa - LEMONADE [FLAC]', peer: 'semicolon7645', destination_profile: 'music',
+    status: 'failed', directory: 'album', created_at: now, updated_at: now,
+    files: ['aespa - LEMONADE - 09 - My Plan.flac', 'aespa - LEMONADE - 10 - ’Til We Die.flac', 'aespa - LEMONADE - 11 - LEMONADE.flac'].map((name, i) => ({
+      id: String(i), name, peer: 'semicolon7645', path: 'Music/aespa/LEMONADE/' + name, folder: 'Music/aespa/LEMONADE',
+      size, format: 'flac', bitrate: null, duration: 210, sample_rate: 96000, bit_depth: 24,
+      free_slot: true, speed: null, queue: null, attempts: 1,
+      status: ['completed', 'failed', 'queued'][i], downloaded_bytes: i === 0 ? size : 0, bytes_per_second: 0,
+    })),
+  }
+  const alternate = { ...job.files[1], id: 'alternate-result', peer: 'another-peer', name: '10. Til We Die.flac', path: 'Music/aespa/LEMONADE/10. Til We Die.flac' }
+  const local = { ...job.files[2], id: 'local-result', peer: 'Shared library', name: '11. LEMONADE.flac', path: 'Music/aespa/LEMONADE/11. LEMONADE.flac' }
+  await page.route('**/api/v1/transfers?limit=100&group=all', route => route.fulfill({ json: {
+    items: [job], total: 1, counts: { all: 1, active: 0, queued: job.status === 'queued' ? 1 : 0, completed: 0, needs_attention: job.status === 'failed' ? 1 : 0, history: 0, outgoing: 0 },
+  } }))
+  const search = { id: 'matching-search', query: 'aespa Til We Die', count: 2, status: 'finished' }
+  await page.route('**/api/v1/searches', route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    expect(route.request().postDataJSON()).toMatchObject({ query: search.query, filters: { extensions: ['flac'], min_sample_rate: 96000 } })
+    expect(route.request().postDataJSON().filters.min_size).toBeLessThan(size)
+    expect(route.request().postDataJSON().filters.max_size).toBeGreaterThan(size)
+    return route.fulfill({ json: search })
+  })
+  await page.route(/\/api\/v1\/searches\/matching-search\/results\?/, route => route.fulfill({ json: {
+    items: [alternate, { ...alternate, id: 'different-quality', peer: 'lower-quality', sample_rate: 44100 }], total: 2, revision: 2, search,
+  } }))
+  await page.route('**/api/v1/transfers/match-album/files/1/replace-source', route => {
+    expect(route.request().postDataJSON()).toEqual({ search_id: search.id, result_id: alternate.id })
+    Object.assign(job.files[1], { source_id: alternate.id, peer: alternate.peer, status: 'queued' })
+    job.status = 'queued'
+    return route.fulfill({ json: job })
+  })
+  await page.route('**/api/v1/transfers/match-album/files/2/local-matches', route => route.fulfill({ json: [{
+    file: local, source: { kind: 'share', path: local.path },
+  }] }))
+  await page.route('**/api/v1/transfers/match-album/files/2/replace-source', route => {
+    expect(route.request().postDataJSON()).toEqual({ local_source: { kind: 'share', path: local.path } })
+    Object.assign(job.files[2], { source_id: local.id, peer: local.peer, local_source: { kind: 'share', path: local.path }, status: 'queued' })
+    return route.fulfill({ json: job })
+  })
+  await page.goto('/#transfers/' + job.id)
+  const detail = page.getByRole('region', { name: 'Transfer details' })
+  await detail.getByRole('button', { name: 'Content', exact: true }).click()
+  await detail.getByRole('button', { name: 'Match another version of ' + job.files[1].name }).click()
+  const dialog = page.getByRole('dialog', { name: 'Match another version' })
+  await expect(dialog.getByRole('textbox', { name: 'Find replacement file' })).toHaveValue(search.query)
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: /lower-quality/ })).toBeDisabled()
+  await dialog.getByRole('button', { name: /another-peer/ }).click()
+  await dialog.getByRole('button', { name: 'Attach to album' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(detail.getByText('Source · another-peer')).toBeVisible()
+  await detail.getByRole('button', { name: 'Match another version of ' + job.files[2].name }).click()
+  await dialog.getByRole('button', { name: 'Local files' }).click()
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: /11\. LEMONADE\.flac/ }).click()
+  await dialog.getByRole('button', { name: 'Attach to album' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(detail.getByText('Source · Shared library')).toBeVisible()
+  await expect(detail.getByRole('button', { name: 'Play ' + job.files[0].name })).toBeVisible()
 })
 
 test('cancels a paused download directly from the queue', async ({ page }) => {

@@ -11,7 +11,7 @@
   type PeerView = {
     peer: string; folder: string; page: number; formats: string[]; selection: Result[];
     loading: boolean; queueing: boolean; expanding: boolean; refreshingQueued?: boolean; queuedRevision?: number; enqueue: ReturnType<typeof createTransferQueue>;
-    filter: string; selectedOnly: boolean; hidePartial: boolean;
+    filter: string; selectedOnly: boolean; hidePartial: boolean; pathDraft: string; pathEditing: boolean; fetchedFolders: string[];
     listing?: Browse; error?: string; folderUnavailable?: boolean
   }
   type TreeNode = { name: string; path: string; children: TreeNode[] }
@@ -86,7 +86,7 @@
     for (const file of files) {
       if (file.folder.startsWith(prefix)) {
         const name = file.folder.slice(prefix.length).split('/')[0]
-        if (name && matches(name)) names.add(name)
+        if (name && matchesFolder(name, prefix + name)) names.add(name)
       }
     }
     return [...names].sort(order.compare)
@@ -145,6 +145,19 @@
   function matches(text: string) {
     return !query || text.toLowerCase().includes(query)
   }
+  function matchesFolder(name: string, path: string) {
+    if (matches(name)) return true
+    const prefix = path + '/'
+    return files.some(file => (file.folder === path || file.folder.startsWith(prefix)) && (matches(file.name) || matches(file.folder)))
+  }
+  function normalizeRemotePath(value: string) {
+    const parts = value.replaceAll('\\', '/').split('/').map(part => part.trim()).filter(part => part && part !== '.')
+    if (parts.some(part => part === '..') || parts.join('/').length > 512) return
+    return parts.join('/')
+  }
+  function folderLoaded(peer: PeerView, path: string) {
+    return !path || !!peer.listing?.files.some(file => file.folder === path || file.folder.startsWith(path + '/'))
+  }
   function buildTree(listing: Result[]): TreeNode[] {
     const root: TreeNode[] = []
     const index = new Map<string, TreeNode>()
@@ -178,9 +191,29 @@
   }
   function move(peer: PeerView, path: string) {
     peer.folder = path
+    peer.pathDraft = path
+    peer.pathEditing = false
     peer.page = 0
     peer.folderUnavailable = false
     peer.selectedOnly = false
+  }
+  async function openPath(peer: PeerView, raw: string) {
+    const path = normalizeRemotePath(raw)
+    if (path === undefined) {
+      peer.error = 'Enter a remote folder path without ..'
+      return
+    }
+    move(peer, path)
+    await ensureFolder(peer)
+  }
+  async function ensureFolder(peer: PeerView) {
+    const listing = peer.listing
+    if (!peer.folder || peer.loading || !listing || (listing.status !== 'completed' && listing.status !== 'partial')) return
+    const loaded = folderLoaded(peer, peer.folder)
+    if (loaded && (listing.status !== 'partial' || peer.fetchedFolders.includes(peer.folder))) return
+    if (online) await loadMore(peer, true)
+    if (folderLoaded(peer, peer.folder) && !peer.fetchedFolders.includes(peer.folder)) peer.fetchedFolders = [...peer.fetchedFolders, peer.folder]
+    peer.folderUnavailable = !folderLoaded(peer, peer.folder)
   }
   function remember(name: string) {
     const accessedAt = new Date().toISOString()
@@ -194,16 +227,16 @@
       peers = [{
         peer: name, folder: path || '', page: 0, formats: [...formats], selection: [],
         loading: false, queueing: false, expanding: false, enqueue: createTransferQueue(),
-        filter: '', selectedOnly: false, hidePartial: false,
+        filter: '', selectedOnly: false, hidePartial: false, pathDraft: path || '', pathEditing: false, fetchedFolders: [],
       }, ...peers].slice(0, 12)
       peer = peers[0]
     } else if (path !== undefined) {
       move(peer, path)
-      checkFolder(peer)
     }
     active = name
     remember(name)
     if (!peer.listing || Date.now() - Date.parse(peer.listing.created_at) >= 300_000) void load(peer)
+    else void ensureFolder(peer)
   }
   function close(name: string) {
     peers = peers.filter(peer => peer.peer !== name)
@@ -213,12 +246,6 @@
     history = history.filter(entry => entry.peer !== name)
     try { localStorage.setItem(historyKey, JSON.stringify(history)) }
     catch { /* Ignore persistence failures. */ }
-  }
-  function checkFolder(peer: PeerView) {
-    if (!peer.folder || (peer.listing?.status !== 'completed' && peer.listing?.status !== 'partial')) return
-    if (peer.listing.files.some(file => file.folder === peer.folder || file.folder.startsWith(peer.folder + '/'))) return
-    move(peer, '')
-    peer.folderUnavailable = true
   }
   async function load(peer: PeerView) {
     if (peer.loading || peer.queueing || peer.expanding) return
@@ -235,17 +262,18 @@
       }
       if (listing.status === 'running') throw new Error('The share list is taking longer than expected. Try refreshing.')
       peer.listing = listing
+      peer.fetchedFolders = []
       peer.page = 0
       const selected = new Set(peer.selection.map(file => file.id))
       peer.selection = listing.files.filter(file => selected.has(file.id) && !file.queued_job)
-      checkFolder(peer)
     } catch (e) {
       peer.error = e instanceof Error ? e.message : 'Could not load this peer’s share list.'
     } finally {
       peer.loading = false
     }
+    if (peer.listing) await ensureFolder(peer)
   }
-  async function loadMore(peer: PeerView) {
+  async function loadMore(peer: PeerView, quiet = false) {
     if (!peer.listing || !peer.folder || peer.loading || peer.queueing || peer.expanding || !online) return
     peer.expanding = true
     peer.error = undefined
@@ -256,8 +284,10 @@
       peer.hidePartial = false
       const selected = new Set(peer.selection.map(file => file.id))
       peer.selection = listing.files.filter(file => selected.has(file.id) && !file.queued_job)
+      peer.folderUnavailable = !folderLoaded(peer, peer.folder)
+      if (!peer.fetchedFolders.includes(peer.folder)) peer.fetchedFolders = [...peer.fetchedFolders, peer.folder]
       const added = listing.files.length - before
-      notify(added > 0 ? added + (added === 1 ? ' file loaded from peer' : ' files loaded from peer') : 'No additional files in this folder.')
+      if (!quiet) notify(added > 0 ? added + (added === 1 ? ' file loaded from peer' : ' files loaded from peer') : 'No additional files in this folder.')
     } catch (e) {
       peer.error = e instanceof RequestError && e.status === 404 ? 'This share list expired. Refresh it before loading more.' :
         e instanceof Error ? e.message : 'Could not load this folder from the peer.'
@@ -282,7 +312,7 @@
   }
   function onTreeLabelClick(node: TreeNode) {
     clearTimeout(clickTimer)
-    clickTimer = setTimeout(() => { if (current) move(current, node.path) }, 250)
+    clickTimer = setTimeout(() => { if (current) void openPath(current, node.path) }, 250)
   }
   function onTreeLabelDblClick(node: TreeNode) {
     clearTimeout(clickTimer)
@@ -400,7 +430,7 @@
       {:else}
         <span class="disclose spacer"></span>
       {/if}
-      <button type="button" class="browse-tree-icon" aria-label={(node.children.length ? (open ? 'Collapse ' : 'Expand ') : 'Open ') + node.name} onclick={() => node.children.length ? toggleTree(node.path) : current && move(current, node.path)}>
+        <button type="button" class="browse-tree-icon" aria-label={(node.children.length ? (open ? 'Collapse ' : 'Expand ') : 'Open ') + node.name} onclick={() => node.children.length ? toggleTree(node.path) : current && void openPath(current, node.path)}>
         <Icon name="Shares" size={15} />
       </button>
       <button type="button" class="browse-tree-label" aria-label={'Tree folder ' + node.name} aria-current={currentFolder ? 'location' : undefined} onclick={() => onTreeLabelClick(node)} ondblclick={() => onTreeLabelDblClick(node)}>
@@ -454,13 +484,21 @@
           <button class="icon-button" aria-label="Refresh share list" title="Refresh share list" disabled={peer.loading || peer.queueing || peer.expanding || !online} onclick={() => load(peer)}><Icon name="refresh" size={18} /></button>
           {#if peer.listing?.status === 'completed' || peer.listing?.status === 'partial'}
             <div class="browse-path row">
-              <nav class="row wrap browse-crumbs" aria-label="Remote folder">
-                <button class="text-button" aria-current={!folder ? 'location' : undefined} onclick={() => move(peer, '')}>Shared folders</button>
-                {#each crumbs as crumb, index}
-                  <Icon name="chevron" size={12} />
-                  <button class="text-button" aria-current={index === crumbs.length - 1 ? 'location' : undefined} onclick={() => move(peer, crumbs.slice(0, index + 1).join('/'))}>{crumb}</button>
-                {/each}
-              </nav>
+              {#if peer.pathEditing}
+                <form class="browse-path-form" onsubmit={(event) => { event.preventDefault(); void openPath(peer, peer.pathDraft) }}>
+                  <input aria-label="Remote folder path" placeholder="Folder path, for example automated/aespa" bind:value={peer.pathDraft} maxlength="512" onkeydown={(event) => { if (event.key === 'Escape') { peer.pathEditing = false; peer.pathDraft = folder } }} />
+                  <button type="submit" class="icon-button" aria-label="Open remote folder" title="Open remote folder" disabled={peer.loading || peer.expanding || !online}><Icon name="chevron" size={16} /></button>
+                </form>
+              {:else}
+                <nav class="row wrap browse-crumbs" aria-label="Remote folder">
+                  <button class="text-button" aria-current={!folder ? 'location' : undefined} onclick={() => void openPath(peer, '')}>Shared folders</button>
+                  {#each crumbs as crumb, index}
+                    <Icon name="chevron" size={12} />
+                    <button class="text-button" aria-current={index === crumbs.length - 1 ? 'location' : undefined} onclick={() => void openPath(peer, crumbs.slice(0, index + 1).join('/'))}>{crumb}</button>
+                  {/each}
+                </nav>
+                <button type="button" class="icon-button" aria-label="Edit remote path" title="Edit remote path" onclick={() => { peer.pathDraft = folder; peer.pathEditing = true }}><Icon name="Search" size={15} /></button>
+              {/if}
               {#if folder}
                 <button type="button" class="icon-button browse-load-more" aria-label={peer.expanding ? 'Loading folder' : 'Load more from peer'} title="Fetch this folder and its subfolders from the peer" disabled={peer.loading || peer.queueing || peer.expanding || !online} onclick={() => loadMore(peer)}>
                   <Icon name="plus" size={16} />
@@ -497,7 +535,7 @@
         {#if peer.error || peer.listing?.error}<p class="alert" role="alert">{peer.error || peer.listing?.error}</p>{/if}
         {#if peer.listing?.status === 'partial' && !peer.hidePartial}
           <p class="warning browse-partial row spread wrap">
-            <span>{#if folder}The share list was truncated. Load more to fetch this folder from the peer.{:else}The share list was truncated. Open a folder, then use Load more to fetch it from the peer.{/if}</span>
+            <span>{#if folder}The share list was truncated. Fetch this folder to load files the first listing missed.{:else}The share list was truncated. Open a folder or enter its path to fetch it from the peer.{/if}</span>
             <span class="row">
               {#if folder}
                 <button type="button" class="text-button" disabled={peer.loading || peer.queueing || peer.expanding || !online} onclick={() => loadMore(peer)}>{peer.expanding ? 'Loading…' : 'Load more'}</button>
@@ -506,11 +544,11 @@
             </span>
           </p>
         {/if}
-        {#if peer.folderUnavailable}<p class="muted">The requested folder was unavailable in this share list.</p>{/if}
+        {#if peer.folderUnavailable}<p class="muted">This folder was not in the share list. Fetch it from the peer or enter another path.</p>{/if}
         {#if peer.listing?.status === 'completed' || peer.listing?.status === 'partial'}
           <div class="browse-explorer" style:--browse-tree-width="{treeWidth}px">
             <aside class="browse-tree scroller" aria-label="Folder tree">
-              <button class="browse-tree-root" class:current={!folder && !peer.selectedOnly} aria-label="Tree shared folders" aria-current={!folder && !peer.selectedOnly ? 'location' : undefined} onclick={() => move(peer, '')}>
+              <button class="browse-tree-root" class:current={!folder && !peer.selectedOnly} aria-label="Tree shared folders" aria-current={!folder && !peer.selectedOnly ? 'location' : undefined} onclick={() => void openPath(peer, '')}>
                 <Icon name="Browse" size={15} /><span aria-hidden="true">Shared folders</span>
               </button>
               {@render treeNodes(tree, 0)}
@@ -525,7 +563,7 @@
                 {@const path = folder ? folder + '/' + child : child}
                 {@const ready = folderFiles(peer, path)}
                 <div class="browse-row browse-folder browse-file-grid">
-                  <button type="button" class="browse-folder-open" aria-label={child} onclick={() => move(peer, path)}>
+                  <button type="button" class="browse-folder-open" aria-label={child} onclick={() => void openPath(peer, path)}>
                     <span class="browse-icon" aria-hidden="true"><Icon name="Shares" size={17} /></span>
                     <span aria-hidden="true">{child}</span>
                     <small aria-hidden="true">Folder</small>
@@ -550,7 +588,14 @@
                   {/if}
                 </div>
               {/each}
-              {#if !folders.length && !visible.length}<p class="muted browse-empty">{peer.selectedOnly ? 'No selected files match this filter.' : peer.formats.length && files.some(file => file.folder === folder) ? 'No matching audio files here. Clear the format filter to see other files.' : query ? 'No folders or files match this filter.' : 'This folder has no visible files.'}</p>{/if}
+              {#if !folders.length && !visible.length}
+                <p class="muted browse-empty">{peer.selectedOnly ? 'No selected files match this filter.' : peer.formats.length && files.some(file => file.folder === folder) ? 'No matching audio files here. Clear the format filter to see other files.' : query ? 'No folders or files match this filter.' : 'This folder has no visible files.'}</p>
+                {#if folder}
+                  <button type="button" class="browse-fetch" disabled={peer.loading || peer.queueing || peer.expanding || !online} onclick={() => loadMore(peer)}>{peer.expanding ? 'Fetching folder…' : 'Fetch this folder from the peer'}</button>
+                {:else}
+                  <button type="button" class="browse-fetch" onclick={() => { peer.pathDraft = folder; peer.pathEditing = true }}>Enter a folder path</button>
+                {/if}
+              {/if}
               {#if visible.length > pageSize}<div class="row browse-pager"><button disabled={!peer.page} onclick={() => peer.page--}>Previous</button><button disabled={(peer.page + 1) * pageSize >= visible.length} onclick={() => peer.page++}>Next</button></div>{/if}
             </div>
           </div>

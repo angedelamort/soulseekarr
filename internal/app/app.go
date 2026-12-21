@@ -44,6 +44,7 @@ type Service struct {
 	transferMu       sync.Mutex
 	jobs             map[string]*Job
 	running          map[string]context.CancelFunc
+	runningPeers     map[string]string
 	wake             chan struct{}
 	downloadFolder   string
 	incompleteFolder string
@@ -80,7 +81,7 @@ func Open(ctx context.Context, cfg config.Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Service{Config: cfg, DB: db, Events: NewEvents(), StartTime: time.Now().UTC(), ctx: ctx, cancel: cancel,
 		searches: make(map[string]*search), tokens: make(map[uint32]*search), browses: make(map[string]*Browse),
-		jobs: make(map[string]*Job), running: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), shares: make(map[string]shareFile)}
+		jobs: make(map[string]*Job), running: make(map[string]context.CancelFunc), runningPeers: make(map[string]string), wake: make(chan struct{}, 1), shares: make(map[string]shareFile)}
 	if err = s.loadFolders(); err == nil {
 		err = s.loadTraffic()
 	}

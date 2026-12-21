@@ -105,6 +105,22 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 		v, err := s.app.RetryFile(r.PathValue("id"), r.PathValue("file"))
 		respond(w, r, 200, v, err)
 	})
+	op("POST /api/v1/transfers/{id}/files/{file}/replace-source", func(w http.ResponseWriter, r *http.Request) {
+		var in app.ReplacementRequest
+		if !read(w, r, &in) {
+			return
+		}
+		v, err := s.app.ReplaceSource(r.PathValue("id"), r.PathValue("file"), in)
+		respond(w, r, 200, v, err)
+	})
+	op("POST /api/v1/transfers/{id}/files/{file}/local-matches", func(w http.ResponseWriter, r *http.Request) {
+		var in app.LocalMatchRequest
+		if !read(w, r, &in) {
+			return
+		}
+		v, err := s.app.LocalMatches(r.PathValue("id"), r.PathValue("file"), in)
+		respond(w, r, 200, v, err)
+	})
 	op("GET /api/v1/shares", s.shares)
 	op("GET /api/v1/chat", s.listChat)
 	op("POST /api/v1/chat", s.sendChat)

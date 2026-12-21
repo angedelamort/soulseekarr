@@ -321,6 +321,70 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/files/{file}/replace-source:
+    post:
+      operationId: replaceTransferFileSource
+      summary: Attach a selected alternative source to one unfinished file in an existing transfer
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                search_id: { type: string }
+                browse_id: { type: string }
+                result_id: { type: string }
+                local_source:
+                  type: object
+                  properties:
+                    kind: { type: string, enum: [share, download] }
+                    job_id: { type: string }
+                    file_id: { type: string }
+                    path: { type: string }
+                    modified_at: { type: string, format: date-time }
+                  required: [kind]
+      responses:
+        '200':
+          description: Updated transfer with its original job and output directory
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/files/{file}/local-matches:
+    post:
+      operationId: findLocalReplacementFiles
+      summary: Search completed downloads and indexed shares for matching audio files
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query: { type: string }
+                filters: { $ref: '#/components/schemas/Filters' }
+      responses:
+        '200':
+          description: Matching local sources and their file information
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/shares:
     get:
       operationId: getShares
@@ -961,6 +1025,7 @@ components:
       required: [query]
       properties:
         query: { type: string, minLength: 2, maxLength: 300 }
+        peer: { type: string, maxLength: 64, description: Search only this Soulseek username. }
         timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
         filters: { $ref: '#/components/schemas/Filters' }
     Filters:
@@ -975,6 +1040,7 @@ components:
         min_speed: { type: integer, minimum: 0 }
         max_queue: { type: integer, minimum: 0 }
         free_slots: { type: boolean }
+        peer: { type: string, maxLength: 64, description: Keep results from this Soulseek username only. }
     Peer:
       type: object
       required: [peer]

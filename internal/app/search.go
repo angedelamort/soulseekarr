@@ -33,15 +33,18 @@ type Filters struct {
 	MinSpeed      uint32   `json:"min_speed,omitempty"`
 	MaxQueue      *uint32  `json:"max_queue,omitempty"`
 	FreeSlots     bool     `json:"free_slots,omitempty"`
+	Peer          string   `json:"peer,omitempty"`
 }
 type SearchRequest struct {
 	Query   string  `json:"query"`
+	Peer    string  `json:"peer,omitempty"`
 	Timeout int     `json:"timeout_seconds,omitempty"`
 	Filters Filters `json:"filters,omitempty"`
 }
 type SearchInfo struct {
 	ID       string    `json:"id"`
 	Query    string    `json:"query"`
+	Peer     string    `json:"peer,omitempty"`
 	Status   string    `json:"status"`
 	Count    int       `json:"count"`
 	Partial  string    `json:"partial_reason,omitempty"`
@@ -91,8 +94,15 @@ type Page struct {
 
 func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 	q := strings.TrimSpace(r.Query)
-	if len(q) < 2 || len(q) > 300 || strings.ContainsAny(q, "\r\n\x00") || !utf8.ValidString(q) || !ValidFilters(r.Filters) {
+	peer := strings.TrimSpace(r.Peer)
+	if peer == "" {
+		peer = strings.TrimSpace(r.Filters.Peer)
+	}
+	if len(q) < 2 || len(q) > 300 || strings.ContainsAny(q, "\r\n\x00") || !utf8.ValidString(q) || !ValidFilters(r.Filters) || !validPeer(peer) {
 		return SearchInfo{}, ErrInvalid
+	}
+	if peer != "" {
+		r.Filters.Peer = peer
 	}
 	timeout := s.Config.Search.Timeout
 	if r.Timeout != 0 {
@@ -102,7 +112,7 @@ func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 		timeout = time.Duration(r.Timeout) * time.Second
 	}
 	now := time.Now().UTC()
-	x := &search{SearchInfo: SearchInfo{ID: ID(), Query: q, Status: "running", Started: now, Deadline: now.Add(timeout), Filters: r.Filters}, byID: make(map[string]int)}
+	x := &search{SearchInfo: SearchInfo{ID: ID(), Query: q, Peer: peer, Status: "running", Started: now, Deadline: now.Add(timeout), Filters: r.Filters}, byID: make(map[string]int)}
 	x.fallbackQuery, x.fallbackWords = broaderSearch(q)
 	x.fallbackAt = now.Add(min(3*time.Second, timeout/3))
 	s.searchMu.Lock()
@@ -120,7 +130,7 @@ func (s *Service) NewSearch(r SearchRequest) (SearchInfo, error) {
 	s.searches[x.ID], s.tokens[x.token] = x, x
 	info := x.SearchInfo
 	s.searchMu.Unlock()
-	if err := s.Network.Search(x.token, q); err != nil {
+	if err := s.dispatchSearch(x, x.token, q); err != nil {
 		s.searchMu.Lock()
 		s.removeSearch(x)
 		s.searchMu.Unlock()
@@ -237,7 +247,7 @@ func (s *Service) startBroaderSearch(x *search) {
 		s.searchMu.Lock()
 		active := s.tokens[token] == x && x.Count == 0 && time.Now().Before(x.Deadline)
 		s.searchMu.Unlock()
-		if !active || s.ctx.Err() != nil || s.Network.Search(token, query) != nil {
+		if !active || s.ctx.Err() != nil || s.dispatchSearch(x, token, query) != nil {
 			s.searchMu.Lock()
 			if s.tokens[token] == x {
 				delete(s.tokens, token)
@@ -263,6 +273,9 @@ func (s *Service) addReply(reply engine.Reply) {
 			if slices.ContainsFunc(x.fallbackWords, func(word string) bool { return !strings.Contains(name, word) }) {
 				continue
 			}
+		}
+		if x.Peer != "" && !strings.EqualFold(reply.Peer, x.Peer) {
+			continue
 		}
 		r := newResult(reply.Peer, f)
 		if _, ok := x.byID[r.ID]; ok {
@@ -316,8 +329,17 @@ func (s *Service) Search(id string, stop bool) (SearchInfo, error) {
 	}
 	return x.SearchInfo, nil
 }
+func validPeer(peer string) bool {
+	return peer == "" || len(peer) <= 64 && !strings.ContainsAny(peer, "\x00\r\n") && utf8.ValidString(peer)
+}
+func (s *Service) dispatchSearch(x *search, token uint32, query string) error {
+	if x.Peer != "" {
+		return s.Network.UserSearch(token, x.Peer, query)
+	}
+	return s.Network.Search(token, query)
+}
 func ValidFilters(f Filters) bool {
-	if len(f.Extensions) > 20 || len(f.Text) > 300 || f.MinSize < 0 || f.MaxSize < 0 || (f.MaxSize != 0 && f.MaxSize < f.MinSize) {
+	if len(f.Extensions) > 20 || len(f.Text) > 300 || !validPeer(strings.TrimSpace(f.Peer)) || f.MinSize < 0 || f.MaxSize < 0 || (f.MaxSize != 0 && f.MaxSize < f.MinSize) {
 		return false
 	}
 	for _, v := range f.Extensions {
@@ -332,6 +354,9 @@ func (f Filters) matches(r Result) bool {
 		return false
 	}
 	if f.Text != "" && !strings.Contains(strings.ToLower(r.Path+" "+r.Peer), strings.ToLower(f.Text)) {
+		return false
+	}
+	if peer := strings.TrimSpace(f.Peer); peer != "" && !strings.EqualFold(peer, r.Peer) {
 		return false
 	}
 	return r.Size >= f.MinSize && (f.MaxSize == 0 || r.Size <= f.MaxSize) &&

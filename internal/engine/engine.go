@@ -53,6 +53,7 @@ type Reply struct {
 type Network interface {
 	Status() Status
 	Search(uint32, string) error
+	UserSearch(uint32, string, string) error
 	Browse(context.Context, string) ([]File, error)
 	BrowseFolder(context.Context, string, string) ([]File, error)
 	Download(context.Context, string, File, int64, io.Writer, func(string)) error
@@ -441,6 +442,13 @@ func (c *Client) Search(token uint32, query string) error {
 	b.U32(token)
 	b.String(query)
 	return c.send(26, b)
+}
+func (c *Client) UserSearch(token uint32, user, query string) error {
+	var b protocol.Encoder
+	b.String(user)
+	b.U32(token)
+	b.String(query)
+	return c.send(42, b)
 }
 func (c *Client) Publish(folders, files uint32) {
 	c.publicationMu.Lock()

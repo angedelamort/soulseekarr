@@ -6,8 +6,8 @@ Open directly to Search when browser sign-in is disabled. Otherwise show the use
 
 | Page | What belongs there |
 | --- | --- |
-| **Search** | Query, Tracks, Albums, and Files views, filters, peer browse, and queueing. Returning from another page restores the current search, scroll anchor, and selection while the results are retained. |
-| **Browse** | Navigate peer shares, queue single files or a selection, and reopen favorite peers saved in this browser. Share requests continue when another section is open. |
+| **Search** | Query, optional username, Tracks, Albums, and Files views, filters, peer browse, and queueing. Returning from another page restores the current search, scroll anchor, and selection while the results are retained. |
+| **Browse** | Navigate peer shares, open a typed remote folder path, fetch a folder that is missing from a truncated share list, queue single files or a selection, and reopen favorite peers saved in this browser. Share requests continue when another section is open. |
 | **Transfers** | Downloads in Active, Queued, Completed, and Needs attention. Select a job to inspect files and controls. |
 | **Shares** | Configured roots, visibility, indexed files, last scan, rescan, and uploads. |
 | **Settings** | Soulseek account, connection and port status, configured limits, destination profiles, and diagnostics. **Access** manages browser sign-in and API keys. **Integrations → Lidarr** manages the optional connection and import defaults. |
@@ -20,7 +20,7 @@ The app shell has a single Soulseek connection indicator. If live updates betwee
 
 The mockup shows the folder-first Files view. Track and album grouping use the same search, filters, and selection bar.
 
-1. **Search.** Put the query input first, with an Enter-to-submit action. Acknowledge submission immediately and show the collecting state with a local Stop action. Render the first batch as soon as it arrives and update the folder and file counts in batches.
+1. **Search.** Put the query input first, with an optional username that searches only that peer, and an Enter-to-submit action. Acknowledge submission immediately and show the collecting state with a local Stop action. Render the first batch as soon as it arrives and update the folder and file counts in batches.
 2. **Compare.** Show folders by peer and remote directory, with name, format, reported availability and size. Use Format and Availability as quick filters. Put text match, size, bitrate, sample rate, queue length, and peer speed in Filters. Display active filters and a one-step reset. Default to Recommended, with options for availability, size, and name. Keep unknown metadata visibly distinct from zero and explain the ranking in the sort control.
 3. **Inspect and select.** Use the chevron to expand matching tracks and a separate checkbox to select. Show the match count if a filter hides files. A folder check captures the matching file IDs in that view. Offer “Browse peer” to inspect additional files in a peer directory. Display availability as “Free slot”, “Queue reported · 3”, or “Unknown”. A peer’s reported queue length is a search-time observation. An individual job can show its position later if the peer reports it.
 4. **Queue.** A sticky bar provides the exact file count, known total size, destination profile, and “Queue 8 files” action. If some sizes are unknown, label the known subtotal. Show how many selected files are hidden when filters change, with a way to review or remove them. On success, show “8 files queued” and “View transfer”. Keep the results and allow the operator to continue searching. On failure, retain the selection and explain what needs to change.

@@ -39,8 +39,17 @@ func demoFiles(peer string) []File {
 	return files
 }
 func (d Demo) Search(t uint32, q string) error {
+	return d.search(t, "", q)
+}
+func (d Demo) UserSearch(t uint32, user, q string) error {
+	return d.search(t, user, q)
+}
+func (d Demo) search(t uint32, user, q string) error {
 	go func() {
 		for i, p := range []string{"needlecraft", "archivist", "radiowave"} {
+			if user != "" && !strings.EqualFold(p, user) {
+				continue
+			}
 			select {
 			case <-d.Ctx.Done():
 				return

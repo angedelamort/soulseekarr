@@ -95,11 +95,11 @@ func (c *Client) BrowseFolder(ctx context.Context, user, folder string) ([]File,
 		}
 		select {
 		case result := <-ch:
-			return result.files, result.err
+			return alignFolderFiles(folder, result.files), result.err
 		case <-p.done:
 			select {
 			case result := <-ch:
-				return result.files, result.err
+				return alignFolderFiles(folder, result.files), result.err
 			default:
 			}
 		case <-ctx.Done():
@@ -135,6 +135,30 @@ func (c *Client) folderBrowseReply(b []byte) {
 	case ch <- browseResult{files, err}:
 	default:
 	}
+}
+
+func alignFolderFiles(folder string, files []File) []File {
+	folder = strings.Trim(strings.ReplaceAll(folder, "/", "\\"), "\\")
+	if folder == "" || len(files) == 0 {
+		return files
+	}
+	prefix := folder + "\\"
+	under := 0
+	for i := range files {
+		files[i].Path = strings.ReplaceAll(files[i].Path, "/", "\\")
+		if files[i].Path == folder || strings.HasPrefix(files[i].Path, prefix) {
+			under++
+		}
+	}
+	if under > 0 {
+		return files
+	}
+	for i := range files {
+		if files[i].Path != "" {
+			files[i].Path = prefix + strings.TrimPrefix(files[i].Path, "\\")
+		}
+	}
+	return files
 }
 
 func decodeShareList(b []byte) ([]File, error) {

@@ -13,6 +13,7 @@
   const formats = ['flac', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'opus', 'ape', 'alac']
   const albumFileOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   let query = $state('')
+  let peer = $state('')
   let search = $state<Search>()
   let history = $state<Search[]>([])
   let page = $state<Page>()
@@ -67,7 +68,7 @@
     return () => { canceled = true; clearTimeout(timer) }
   })
   $effect(() => {
-    if (prefill) untrack(() => { query = prefill; onPrefill(); void start() })
+    if (prefill) untrack(() => { query = prefill; peer = ''; onPrefill(); void start() })
   })
   async function options() {
     try { [presets, history] = await Promise.all([api<Preset[]>('/presets'), api<Search[]>('/searches')]) } catch (e) { showError(e) }
@@ -90,12 +91,14 @@
   async function start() {
     if (!query.trim() || busy) return
     busy = true
-    try { openSearch(await api('/searches', 'POST', { query, filters })); void options() }
+    const scoped = peer.trim()
+    const nextFilters = { ...filters, peer: scoped || undefined }
+    try { openSearch(await api('/searches', 'POST', { query, peer: scoped || undefined, filters: nextFilters })); filters = nextFilters; void options() }
     catch (e) { showError(e) }
     finally { busy = false }
   }
   function openSearch(next: Search) {
-    search = next; query = next.query; selection = []; expanded = []; rows = []; page = undefined; pending = false
+    search = next; query = next.query; peer = next.peer || ''; selection = []; expanded = []; rows = []; page = undefined; pending = false
     void load()
   }
   async function stop() {
@@ -200,8 +203,8 @@
     } catch (e) { showError(e) }
     finally { busy = false }
   }
-  function apply() { filters = $state.snapshot(draft); filtersOpen = false; void load() }
-  function clear() { filters = {}; draft = {}; void load() }
+  function apply() { filters = $state.snapshot(draft); peer = filters.peer || ''; filtersOpen = false; void load() }
+  function clear() { filters = {}; draft = {}; peer = ''; void load() }
   async function savePreset() {
     try {
       presets = [...presets, await api<Preset>('/presets', 'POST', { name: presetName, query, filters, sort, view })]
@@ -209,7 +212,7 @@
     } catch (e) { showError(e) }
   }
   function pickPreset(p: Preset) {
-    query = p.query; sort = p.sort; setView(p.view); filters = p.filters; draft = { ...p.filters }; presetOpen = false; void start()
+    query = p.query; sort = p.sort; setView(p.view); filters = p.filters; draft = { ...p.filters }; peer = p.filters.peer || ''; presetOpen = false; void start()
   }
   async function removePreset(p: Preset) {
     try { await api('/presets/' + p.id, 'DELETE'); presets = presets.filter(x => x.id !== p.id) }
@@ -218,6 +221,7 @@
 </script>
 <form class="searchbar" onsubmit={(e) => { e.preventDefault(); void start() }}>
   <label class="searchfield"><Icon name="Search" size={19} /><input aria-label="Search Soulseek" placeholder={status?.session.state === 'demo' ? 'Try Night Atlas or Meridian' : 'Artist, album, track, or filename'} bind:value={query} minlength="2" maxlength="300" required /></label>
+  <label class="searchfield search-peer"><input aria-label="Search username" placeholder="Username" bind:value={peer} maxlength="64" /></label>
   <button class="primary" disabled={busy || !online}>Search</button>
   <button type="button" class:active={presetOpen} onclick={() => presetOpen = !presetOpen}>Presets</button>
 </form>
@@ -234,7 +238,7 @@
     {#each views as v}<button class:current={v === view} aria-pressed={v === view} onclick={() => setView(v)}>{title(v)}</button>{/each}
   </div>
   <div class="row tools">
-    <button class:active={filtersOpen || Object.keys(filters).length > 0} onclick={() => { draft = $state.snapshot(filters); filtersOpen = !filtersOpen }}><Icon name="Settings" size={16} /> Filters</button>
+    <button class:active={filtersOpen || Object.keys(filters).length > 0 || !!peer} onclick={() => { draft = { ...$state.snapshot(filters), peer: peer || filters.peer }; filtersOpen = !filtersOpen }}><Icon name="Settings" size={16} /> Filters</button>
     <label class="sr-only" for="sort">Sort results</label>
     <select id="sort" bind:value={sort} onchange={() => load()} title="Recommended prioritizes free slots, shorter queues, and reported upload speed">
       <option value="recommended">Recommended</option><option value="fastest">Fastest</option><option value="queue">Shortest queue</option><option value="name">Name</option>
@@ -244,6 +248,7 @@
 {#if filtersOpen}
   <form class="panel filter-form" onsubmit={(e) => { e.preventDefault(); apply() }}>
     <label>Format <select value={draft.extensions?.[0] || ''} onchange={(e) => draft.extensions = e.currentTarget.value ? [e.currentTarget.value] : undefined}><option value="">Any format</option>{#each formats as f}<option value={f}>{f.toUpperCase()}</option>{/each}</select></label>
+    <label>Username <input bind:value={draft.peer} maxlength="64" placeholder="Any user" /></label>
     <label>File or peer <input bind:value={draft.text} type="search" /></label>
     <label>Minimum bitrate <input bind:value={draft.min_bitrate} type="number" min="0" placeholder="kbps" /></label>
     <label>Minimum sample rate <input bind:value={draft.min_sample_rate} type="number" min="0" placeholder="Hz" /></label>
@@ -255,7 +260,7 @@
 <div class="result-status row spread" aria-live="polite">
   {#if search}
     <div class="row wrap">
-      <span>{(page?.total || 0).toLocaleString()} matching files</span>
+      <span>{(page?.total || 0).toLocaleString()} matching files{search.peer ? ' from ' + search.peer : ''}</span>
       {#if search.status === 'running'}
         <span class="status-live"><span class="dot online"></span> Searching</span><button class="text-button" onclick={stop}>Stop</button>
       {:else if search.status === 'stopped'}<span>Search stopped</span>
@@ -333,7 +338,7 @@
       {:else if search?.partial_reason === 'connection_lost'}<h2>Soulseek connection lost</h2>
       {:else if search}<h2>No results found</h2>
       {:else if !online && status}<h2>Connect to Soulseek</h2><a class="button" href="#settings">Open settings</a>
-      {:else}<h2>Start a search</h2><p class="muted">{status?.session.state === 'demo' ? 'Search for Night Atlas to explore the demo library.' : 'Enter a title, artist, or filename to see available sources.'}</p>{/if}
+      {:else}<h2>Start a search</h2><p class="muted">{status?.session.state === 'demo' ? 'Search for Night Atlas to explore the demo library.' : 'Enter a title, artist, or filename to see available sources. Add a username to search only that peer.'}</p>{/if}
       {#if !search && history.length}<div class="row recent">{#each history.slice(0, 4) as s (s.id)}<button onclick={() => openSearch(s)}>{s.query}</button>{/each}</div>{/if}
     </div>
   {/each}

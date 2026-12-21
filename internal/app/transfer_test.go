@@ -146,6 +146,9 @@ func (n restartFixture) Browse(context.Context, string) ([]engine.File, error) {
 func (n restartFixture) BrowseFolder(context.Context, string, string) ([]engine.File, error) {
 	return nil, errors.New("no browse in this fixture")
 }
+func (n restartFixture) UserSearch(token uint32, _ string, query string) error {
+	return n.Search(token, query)
+}
 func (n restartFixture) Search(token uint32, _ string) error {
 	n.reply(engine.Reply{Peer: "adlm_test", Token: token, Files: []engine.File{
 		{Path: "fixture\\album\\01.flac", Size: int64(len(n.media))},
