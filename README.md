@@ -125,7 +125,7 @@ If Activity shows **Downloaded - Waiting to Import** with “No files found are 
 
 ### Downloads and your music library
 
-Lidarr grabs are imported automatically. You can also search and queue tracks or albums from Soulseekarr directly, then use Lidarr's **Wanted → Manual Import** to organize those downloads.
+Lidarr grabs are imported automatically. A Lidarr grab stays in the queue while Soulseekarr retries missing peers or you replace unfinished tracks. Cancel the transfer when you want Lidarr to treat that grab as failed. You can also search and queue tracks or albums from Soulseekarr directly, then use Lidarr's **Wanted → Manual Import** to organize those downloads.
 
 ```mermaid
 flowchart TD

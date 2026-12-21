@@ -428,6 +428,23 @@ func TestNamesAreLocal(t *testing.T) {
 		}
 	}
 }
+func TestDownloadRetryPolicy(t *testing.T) {
+	manual := &Job{}
+	lidarr := &Job{Lidarr: true}
+	if keepTryingDownload(manual, true, 3) != true || keepTryingDownload(manual, true, 4) || keepTryingDownload(manual, false, 1) {
+		t.Fatal("manual downloads should stop after the retry budget or a permanent error")
+	}
+	if !keepTryingDownload(lidarr, false, 12) || !keepTryingDownload(lidarr, true, 40) {
+		t.Fatal("Lidarr grabs should keep retrying until canceled")
+	}
+	if delay := downloadRetryDelay(1); delay < 2*time.Second || delay > 3*time.Second {
+		t.Fatalf("first retry delay = %s", delay)
+	}
+	if delay := downloadRetryDelay(40); delay < maxDownloadRetry || delay > maxDownloadRetry+time.Second {
+		t.Fatalf("capped retry delay = %s", delay)
+	}
+}
+
 func TestReplayReset(t *testing.T) {
 	bus := NewEvents()
 	for range 300 {

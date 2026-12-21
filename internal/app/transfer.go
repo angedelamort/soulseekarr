@@ -821,9 +821,9 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 				retry = true
 			}
 			j.Status = "failed"
-			if retry && f.Attempts < 4 {
+			if keepTryingDownload(j, retry, f.Attempts) {
 				j.Status = "retry_wait"
-				next := time.Now().UTC().Add(time.Duration(1<<f.Attempts)*time.Second + time.Duration(rand.IntN(1000))*time.Millisecond)
+				next := time.Now().UTC().Add(downloadRetryDelay(f.Attempts))
 				j.NextRetry = &next
 			} else {
 				j.PriorityFile = ""
@@ -834,6 +834,36 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 		return
 	}
 }
+
+const (
+	maxDownloadAttempts = 4
+	maxDownloadRetry    = 15 * time.Minute
+)
+
+// keepTryingDownload keeps Lidarr grabs open until they complete or the user
+// cancels them. Manual downloads still stop after a bounded retry budget.
+func keepTryingDownload(j *Job, retryable bool, attempts int) bool {
+	if j.Lidarr {
+		return true
+	}
+	return retryable && attempts < maxDownloadAttempts
+}
+
+func downloadRetryDelay(attempts int) time.Duration {
+	shift := attempts
+	if shift < 1 {
+		shift = 1
+	}
+	if shift > 10 {
+		shift = 10
+	}
+	delay := time.Duration(1<<shift) * time.Second
+	if delay > maxDownloadRetry {
+		delay = maxDownloadRetry
+	}
+	return delay + time.Duration(rand.IntN(1000))*time.Millisecond
+}
+
 func partName(id string, index int) string { return fmt.Sprintf("%s-%03d.part", id, index) }
 
 func versionedPartName(id string, index, version int) string {

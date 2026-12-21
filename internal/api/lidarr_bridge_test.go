@@ -300,7 +300,7 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	call(t, h, "GET", remove+"&del_files=0", nil, 200, nil)
 	call(t, h, "GET", remove+"&del_files=0", nil, 200, nil)
 	stop()
-	h, _, stop = open()
+	h, a, stop = open()
 	if slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots; len(slots) != 0 {
 		t.Fatalf("removed history returned after restart: %+v", slots)
 	}
@@ -323,13 +323,55 @@ func TestLidarrBridgeSearchGrabAndRestart(t *testing.T) {
 	}
 	mp3ID := result[submission](t, response).IDs[0]
 	eventually(t, func() bool {
-		slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
-		return len(slots) == 1 && slots[0].ID == mp3ID && slots[0].Status == "Failed" && slots[0].Storage == "" && slots[0].Error != ""
+		queued := result[queue](t, call(t, h, "GET", sabURL+"queue", nil, 200, nil)).Queue.Slots
+		historySlots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
+		jobID, _ := strings.CutPrefix(mp3ID, sabIDPrefix)
+		job, err := a.Job(jobID)
+		return err == nil && job.Status == "retry_wait" && len(queued) == 1 && queued[0].ID == mp3ID && len(historySlots) == 0
 	})
 	denyMP3.Store(false)
-	call(t, h, "GET", sabURL+"retry&value="+mp3ID, nil, 200, nil)
 	eventually(t, func() bool {
 		slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
 		return len(slots) == 1 && slots[0].ID == mp3ID && slots[0].Status == "Completed"
+	})
+
+	if _, err := a.DB.Exec("UPDATE lidarr_releases SET expires=0"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	h, a, stop = open()
+	denyMP3.Store(true)
+	retryFeed := readFeed(feedURL + "&artist=Juniper+Static&album=Night+Atlas&cat=3010")
+	if len(retryFeed) != 1 {
+		t.Fatalf("expected the MP3 result for the cancel check, got %+v", retryFeed)
+	}
+	retryLink, err := url.Parse(retryFeed[0].Enclosure.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled := add(call(t, h, "GET", newznabPath+"?"+retryLink.RawQuery, nil, 200, nil).Body.Bytes())
+	if canceled.Code != 200 {
+		t.Fatalf("cancel-check submission failed: %s", canceled.Body)
+	}
+	cancelID := result[submission](t, canceled).IDs[0]
+	if cancelID == mp3ID {
+		t.Fatal("cancel check reused the completed MP3 grab")
+	}
+	jobID, _ := strings.CutPrefix(cancelID, sabIDPrefix)
+	eventually(t, func() bool {
+		job, err := a.Job(jobID)
+		return err == nil && job.Status == "retry_wait"
+	})
+	if _, err := a.Action(jobID, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		slots := result[history](t, call(t, h, "GET", sabURL+"history", nil, 200, nil)).History.Slots
+		for _, slot := range slots {
+			if slot.ID == cancelID {
+				return slot.Status == "Failed" && slot.Error == "Canceled in Soulseekarr."
+			}
+		}
+		return false
 	})
 }
