@@ -11,7 +11,6 @@ concurrency:
 
 jobs:
   release:
-    if: ${{ github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -32,7 +31,7 @@ jobs:
       - name: Build and verify single-platform Docker archives
         run: bash scripts/release-images.sh "$RELEASE_TAG"
 
-      - name: Publish private GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

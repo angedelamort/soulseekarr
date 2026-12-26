@@ -14,6 +14,7 @@
 !migrations/**
 !deploy/
 !deploy/**
+!LICENSE.md
 **/node_modules
 **/dist
 web/assets/build

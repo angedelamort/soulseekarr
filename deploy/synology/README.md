@@ -1,4 +1,4 @@
-# Synology deployment and private releases
+# Synology deployment and releases
 
 The import workflow follows Fetcharr’s local release setup. Each Soulseekarr release has its own versioned image and a `latest` copy. Both AMD64 and ARM64 get loadable archives. Use Container Manager's **Image → Action → Import → Add from file** to load the archive. [Synology Container Manager image import](https://kb.synology.com/en-us/DSM/help/ContainerManager/docker_image?version=7)
 
@@ -8,14 +8,14 @@ The Dockerfile builds the Go daemon and embeds the Svelte UI. Use the release wo
 
 Check that Container Manager is available for your model and DSM version in Package Center. On the NAS, `uname -m` over SSH identifies which archive to choose. [Container Manager supported models](https://www.synology.com/en-us/dsm/packages/ContainerManager)
 
-| NAS reports | Versioned asset for `v0.1.0` | Latest asset |
+| NAS reports | Versioned asset for `v0.1.13` | Latest asset |
 | --- | --- | --- |
-| `x86_64` | `soulseekarr-amd64-v0.1.0.tar.gz` | `soulseekarr-amd64-latest.tar.gz` |
-| `aarch64` or `arm64` | `soulseekarr-arm64-v0.1.0.tar.gz` | `soulseekarr-arm64-latest.tar.gz` |
+| `x86_64` | `soulseekarr-amd64-v0.1.13.tar.gz` | `soulseekarr-amd64-latest.tar.gz` |
+| `aarch64` or `arm64` | `soulseekarr-arm64-v0.1.13.tar.gz` | `soulseekarr-arm64-latest.tar.gz` |
 
 The Go build uses the AMD64 v1 and ARMv8.0 baselines to support older 64-bit CPUs. Container Manager availability still depends on the NAS model and DSM version.
 
-Each archive contains one image tag, either `angedelamort/soulseekarr:v0.1.0` or `angedelamort/soulseekarr:latest` in this example. Download the asset from the private repository’s Releases page while signed in. Use an asset listed by name in the table, then import the compressed file directly. Container Manager uses the local image and needs no GitHub registry credentials. GitHub limits private release access to people with repository access. [GitHub Releases access](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) · [Docker image archives](https://docs.docker.com/reference/cli/docker/image/save/)
+Each archive contains one image tag, either `angedelamort/soulseekarr:v0.1.13` or `angedelamort/soulseekarr:latest` in this example. Download the asset from the repository’s [Releases](https://github.com/angedelamort/soulseekarr/releases) page. Use an asset listed by name in the table, then import the compressed file directly. Container Manager uses the local image and needs no GitHub registry credentials. [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) · [Docker image archives](https://docs.docker.com/reference/cli/docker/image/save/)
 
 ## Start a Container Manager project
 
@@ -35,6 +35,6 @@ Back up `config` with the service stopped or with a consistent SQLite backup. Im
 
 ## Release workflow
 
-Once the application builds, push a stable tag such as `v0.1.0` to the private GitHub repository. [The release workflow](../../.github/workflows/release.yml) runs [the archive script](../../scripts/release-images.sh) for both Linux architectures. It checks the target architecture, the binary's reported version, and the saved image tag in each archive. A release contains the four archives and `SHA256SUMS`. The versioned and latest images for each architecture come from the same build. The script uses single-platform Docker image exports for DSM import. [Docker single-platform export](https://docs.docker.com/reference/cli/docker/buildx/build/#load)
+Once the application builds, push a stable tag such as `v0.1.13` to the GitHub repository. [The release workflow](../../.github/workflows/release.yml) runs [the archive script](../../scripts/release-images.sh) for both Linux architectures. It checks the target architecture, the binary's reported version, and the saved image tag in each archive. A release contains the four archives and `SHA256SUMS`. The versioned and latest images for each architecture come from the same build. The script uses single-platform Docker image exports for DSM import. [Docker single-platform export](https://docs.docker.com/reference/cli/docker/buildx/build/#load)
 
 The [Dockerfile](../../Dockerfile) embeds the locked frontend build in `soulseekd` and ships the default configuration. The entrypoint copies that file to `/config/config.yaml` when the mounted file is missing, then starts the daemon with `--config`. `--version` returns the injected tag without loading config. The health endpoint is `/healthz` on port `8842`. Before distributing a release, verify image import and recreation on the target DSM version.

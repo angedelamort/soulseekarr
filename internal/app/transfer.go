@@ -54,14 +54,13 @@ type Job struct {
 	Files          []JobFile  `json:"files"`
 	DownloadRoot   string     `json:"-"`
 	IncompleteRoot string     `json:"-"`
-	Lidarr         bool       `json:"-"`
+	Lidarr         bool       `json:"lidarr,omitempty"`
 	LidarrHidden   bool       `json:"-"`
 }
 type storedJob struct {
 	Job
 	DownloadRoot   string `json:"download_root,omitempty"`
 	IncompleteRoot string `json:"incomplete_root,omitempty"`
-	Lidarr         bool   `json:"lidarr,omitempty"`
 	LidarrHidden   bool   `json:"lidarr_hidden,omitempty"`
 }
 type JobFile struct {
@@ -96,7 +95,7 @@ func (s *Service) loadJobs() error {
 		j := data.Job
 		j.DownloadRoot = data.DownloadRoot
 		j.IncompleteRoot = data.IncompleteRoot
-		j.Lidarr, j.LidarrHidden = data.Lidarr, data.LidarrHidden
+		j.LidarrHidden = data.LidarrHidden
 		legacyRoot := false
 		if j.DownloadRoot == "" {
 			j.DownloadRoot, err = filepath.Abs(s.Config.Transfers.CompletedDir)
@@ -155,7 +154,7 @@ func active(state string) bool {
 }
 func cloneJob(j *Job) Job { x := *j; x.Files = append([]JobFile(nil), j.Files...); return x }
 func encodeJob(j *Job) ([]byte, error) {
-	return json.Marshal(storedJob{Job: *j, DownloadRoot: j.DownloadRoot, IncompleteRoot: j.IncompleteRoot, Lidarr: j.Lidarr, LidarrHidden: j.LidarrHidden})
+	return json.Marshal(storedJob{Job: *j, DownloadRoot: j.DownloadRoot, IncompleteRoot: j.IncompleteRoot, LidarrHidden: j.LidarrHidden})
 }
 func (s *Service) save(j *Job) error {
 	b, err := encodeJob(j)
@@ -506,6 +505,14 @@ func prepareFileRetry(j *Job, index int) {
 func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job, error) {
 	v := cloneJob(j)
 	switch action {
+	case "send-to-lidarr":
+		if j.Status != "completed" {
+			return Job{}, ErrConflict
+		}
+		if j.Lidarr {
+			return v, nil
+		}
+		v.Lidarr = true
 	case "pause":
 		if !active(j.Status) && j.Status != "queued" && j.Status != "retry_wait" || j.Status == "verifying" {
 			return Job{}, ErrConflict

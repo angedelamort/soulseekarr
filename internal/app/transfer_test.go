@@ -402,6 +402,9 @@ func TestTransferPersistsCompletedFilesAndResumesAfterRestart(t *testing.T) {
 	if err != nil || !bytes.Equal(data, content) {
 		t.Fatalf("new download did not land in the saved folder: %v", err)
 	}
+	if _, err := second.Action(job.ID, "send-to-lidarr"); err != nil {
+		t.Fatal(err)
+	}
 	if err := second.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -412,6 +415,9 @@ func TestTransferPersistsCompletedFilesAndResumesAfterRestart(t *testing.T) {
 	}
 	defer third.Close()
 	archived, err = third.Job(job.ID)
+	if !archived.Lidarr || len(third.LidarrJobs()) != 1 {
+		t.Fatal("sent download missing from Lidarr after restart")
+	}
 	if err != nil || !archived.Archived || archived.Status != "completed" {
 		t.Fatalf("archive was not persisted: %+v, %v", archived, err)
 	}

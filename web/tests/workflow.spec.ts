@@ -47,6 +47,11 @@ test('shows individual track sources, browses the peer, and completes a download
   await expect(page.getByRole('link', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page')
   const jobLink = page.locator('.job-row').getByRole('link', { name: '02. Meridian.flac', exact: false }).first()
   const href = await jobLink.getAttribute('href')
+  await jobLink.click({ button: 'right' })
+  const menu = page.locator('.lidarr-menu')
+  await expect(menu.getByRole('button', { name: 'Send to Lidarr' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
   await page.getByRole('button', { name: 'Clear completed' }).click()
   await expect(page.locator(`.job-row a[href="${href}"]`)).toHaveCount(0)
   await page.getByRole('button', { name: /^History \d+$/ }).click()
@@ -375,7 +380,7 @@ test('keeps the active album and its details in place between files', async ({ p
     await expect(all).toHaveAttribute('aria-pressed', 'true')
   }
   Object.assign(job.files[0], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
-  await update('negotiating', 'Preparing next file')
+  await update('negotiating', 'Downloading')
   await expect(detail.getByText('1 of 2 files complete', { exact: true })).toBeVisible()
   await detail.getByRole('button', { name: 'Content', exact: true }).click()
   await expect(detail.getByRole('table', { name: 'Transfer content' })).toBeVisible()
@@ -384,13 +389,23 @@ test('keeps the active album and its details in place between files', async ({ p
   await expect(detail.getByText('Second.flac', { exact: true })).toBeVisible()
   await expect(page.locator('.rate')).toHaveText('↓ 0 B/s')
   job.files[1].status = 'remote_queued'
-  await update('remote_queued', 'Waiting on peer')
+  await update('remote_queued', 'Downloading')
+  await expect(detail.getByRole('table', { name: 'Transfer content' }).getByText('Waiting on peer', { exact: true })).toBeVisible()
+  await expect(row.locator('.transfer-status')).toHaveAttribute('data-status', 'transferring')
   job.files[1].status = 'file_connecting'
-  await update('file_connecting', 'Opening file connection')
+  await update('file_connecting', 'Downloading')
+  await expect(detail.getByRole('table', { name: 'Transfer content' }).getByText('Opening file connection', { exact: true })).toBeVisible()
   Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: 512, bytes_per_second: 512 })
   await update('transferring', 'Downloading')
   await expect(detail.getByRole('button', { name: 'Content', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(row.getByRole('progressbar')).toHaveAttribute('value', '1536')
+
+  Object.assign(job.files[1], { status: 'failed', downloaded_bytes: 512, bytes_per_second: 0, error: 'The peer connection ended before the file was complete.' })
+  job.error = job.files[1].error
+  await update('failed', 'Failed')
+  Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: 512, bytes_per_second: 512, error: undefined })
+  job.error = undefined
+  await update('transferring', 'Downloading')
 
   Object.assign(job.files[1], { status: 'completed', downloaded_bytes: 1024, bytes_per_second: 0 })
   job.status = 'completed'

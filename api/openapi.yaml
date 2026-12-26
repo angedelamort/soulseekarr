@@ -291,7 +291,7 @@ paths:
   /api/v1/transfers/{id}/{action}:
     post:
       operationId: manageTransfer
-      summary: Pause, resume, retry, cancel, or discard owned partials
+      summary: Manage a transfer or send a completed download to Lidarr
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/TransferAction'
@@ -916,7 +916,7 @@ components:
       name: action
       in: path
       required: true
-      schema: { type: string, enum: [pause, resume, retry, cancel, discard-partials] }
+      schema: { type: string, enum: [pause, resume, retry, cancel, discard-partials, send-to-lidarr] }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 250 } }
     Cursor: { name: cursor, in: query, schema: { type: string } }
     Sort: { name: sort, in: query, schema: { type: string, enum: [recommended, fastest, queue, name] } }

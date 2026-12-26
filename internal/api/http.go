@@ -318,6 +318,10 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
+	if action == "send-to-lidarr" && !s.bridge.current().Enabled {
+		problem(w, r, 409, "bridge_disabled", "Enable the Lidarr bridge in Settings before sending downloads.")
+		return
+	}
 	if action == "discard-partials" {
 		v, e := s.app.Discard(id)
 		respond(w, r, 200, v, e)

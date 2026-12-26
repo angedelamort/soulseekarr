@@ -359,7 +359,7 @@ Configure the username and share roots separately. Verify incoming peer port and
 - Restrict outbound peer connections to appropriate addresses; consider SSRF/private-network abuse, with explicit test-only allowances.
 - Use bounded connection pools, goroutines, decompression, queues, retries and event buffers. Handle disk full, permission errors, remote disconnects and shutdown.
 - Avoid destructive actions by default. Distinguish removing a queue entry from deleting files. Never delete shared/imported files implicitly.
-- Audit dependency and reference-code licenses; choose project license after review. Do not assume protocol documentation grants permission to copy implementation code.
+- Audit dependency and reference-code licenses. Soulseekarr is licensed under GPL-3.0, matching Lidarr and the other Arr apps. Do not assume protocol documentation grants permission to copy implementation code.
 
 ## 13. Testing strategy
 
@@ -401,7 +401,7 @@ Treat this document as the initial specification, not proof that every proposed 
 
 ## 16. Open decisions
 
-- Project name and license.
+- Project name. The license is GPL-3.0.
 - Native protocol implementation versus adopting a verified Go library; native is the default proposal, not a completed audit.
 - Exact Go version, SQLite driver and frontend dependency versions.
 - Authentication UX and deployment behind a reverse proxy.

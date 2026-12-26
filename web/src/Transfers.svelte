@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import MatchSource from './MatchSource.svelte'
-  import { api, bytes, title, states, total, done, jobGroup, jobAction, playableFormat, fileAction, retryFile } from './model'
+  import { api, bytes, title, states, total, done, jobGroup, jobAction, jobDisplayStatus, jobStatusLabel, playableFormat, fileAction, retryFile } from './model'
   import type { BrowseTarget, Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
 
   let { selectedJob, revision, online, showError, notify, find, select, onPlay, onBrowse }: {
@@ -44,7 +44,7 @@
     ? uploads.map(u => ({ id: u.id, name: uploadName(u), peer: u.peer, size: u.size, transferred: u.uploaded_bytes, speed: u.bytes_per_second,
         status: u.status, label: uploadStatus(u), files: `${u.uploaded_bytes === u.size && u.status === 'verifying' ? 1 : 0}/1`, date: u.created_at }))
     : jobs.filter(j => matches(j, tab)).map(j => ({ id: j.id, name: j.title, peer: peerLabel(j), size: total(j), transferred: done(j), speed: rate(j),
-        status: j.status, label: jobStatus(j), files: `${completedFiles(j)}/${j.files.length}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
+        status: jobDisplayStatus(j), label: jobStatusLabel(j), files: `${completedFiles(j)}/${j.files.length}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
   let request = 0
   let applied = 0
 
@@ -88,9 +88,6 @@
     const minutes = Math.ceil(seconds / 60)
     if (minutes < 60) return minutes + 'm'
     return Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm'
-  }
-  function jobStatus(j: Job) {
-    return j.status === 'negotiating' && completedFiles(j) > 0 ? 'Preparing next file' : states[j.status] || title(j.status)
   }
   function uploadName(u: Upload) { return u.path.split(/[\\/]/).at(-1) || u.path }
   function uploadStatus(u: Upload) {
@@ -195,6 +192,16 @@
     finally { if (current === request) loading = false }
   }
 
+  let lidarrMenu: HTMLDivElement
+  let menuJob = $state<Job>()
+  function openLidarrMenu(event: MouseEvent, job?: Job) {
+    if (job?.status !== 'completed' || job.lidarr) return
+    event.preventDefault()
+    menuJob = job
+    lidarrMenu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 170)) + 'px'
+    lidarrMenu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - 52)) + 'px'
+    lidarrMenu.showPopover()
+  }
   async function action(j: Job, which: string, file?: JobFile) {
     if (pending.includes(j.id)) return
     if (which === 'discard-partials' && !window.confirm('Discard the incomplete files for this canceled transfer?')) return
@@ -207,7 +214,8 @@
       if (j.id === selectedJob || (tab === group && tab !== 'all' && !selectedJob)) {
         if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
       }
-      notify(file ? 'Selected file queued next' : states[updated.status] || updated.status)
+      if (which === 'send-to-lidarr') notify('Available to Lidarr on its next refresh')
+      else notify(file ? 'Selected file queued next' : states[updated.status] || updated.status)
       void load()
     } catch (e) { showError(e) }
     finally { pending = pending.filter(id => id !== j.id) }
@@ -247,6 +255,12 @@
 {/snippet}
 
 <div class="transfer-page">
+  <div class="popover lidarr-menu" popover="auto" bind:this={lidarrMenu}>
+    {#if menuJob}
+      {@const target = menuJob}
+      <button disabled={pending.includes(target.id)} onclick={() => { lidarrMenu.hidePopover(); void action(target, 'send-to-lidarr') }}>Send to Lidarr</button>
+    {/if}
+  </div>
   <div class="toolbar transfer-tabs">
     <div class="transfer-filters">
       <div class="segments" aria-label="Transfer state">
@@ -268,7 +282,7 @@
             {#each visible as row (row.id)}
               <!-- The name link provides keyboard access to the same selection as clicking the row. -->
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-              <tr class="job-row" class:selected-row={row.id === selectedJob} onclick={event => { if (!(event.target instanceof Element) || !event.target.closest('button, a')) select(row.id) }}>
+              <tr class="job-row" class:selected-row={row.id === selectedJob} oncontextmenu={event => openLidarrMenu(event, row.job)} onclick={event => { if (!(event.target instanceof Element) || !event.target.closest('button, a')) select(row.id) }}>
                 <td class="transfer-name"><a href={'#transfers/' + row.id} class="name-cell" title={row.name} aria-current={row.id === selectedJob ? 'true' : undefined}><strong>{row.name}</strong><span class="transfer-mobile-meta">{row.peer} · {bytes(row.size)} · {row.files} files{row.speed ? ' · ' + bytes(row.speed) + '/s' : ''}</span></a></td>
                 <td class="transfer-size numeric">{bytes(row.size)}</td>
                 <td class="transfer-progress-col">{@render progressBar(row.transferred, row.size, row.status, 'Progress for ' + row.name)}</td>
@@ -284,6 +298,13 @@
                   {@const ready = playable(j)}
                   <td class="transfer-actions-col">
                   <div class="job-actions">
+                    {#if j.status === 'completed'}
+                      {#if j.lidarr}
+                        <span class="muted">Sent to Lidarr</span>
+                      {:else}
+                        <button disabled={pending.includes(j.id)} onclick={() => action(j, 'send-to-lidarr')}>Send to Lidarr</button>
+                      {/if}
+                    {/if}
                     {#if ready.length === 1}<button type="button" class="icon-button" aria-label={'Play ' + ready[0].name} title={'Play ' + ready[0].name} onclick={() => play(j, ready[0])}><Icon name="play" size={15} /></button>{/if}
                     {#if a}<button disabled={pending.includes(j.id)} onclick={() => action(j, a[0])}>{a[1]}</button>{/if}
                     {#if j.status === 'retry_wait'}<button disabled={pending.includes(j.id)} onclick={() => action(j, 'retry')}>Retry</button>{/if}
@@ -331,7 +352,7 @@
           <div class="transfer-general transfer-detail-body">
             {#if j.error}<p class="alert transfer-error">{j.error}</p>{/if}
             <div class="transfer-detail-progress">
-              <div class="row spread wrap">{@render statusBadge(j.status, jobStatus(j))}<span class="numeric">{bytes(done(j))} of {bytes(total(j))} · <span>{fileCount} of {j.files.length} files complete</span></span></div>
+              <div class="row spread wrap">{@render statusBadge(jobDisplayStatus(j), jobStatusLabel(j))}<span class="numeric">{bytes(done(j))} of {bytes(total(j))} · <span>{fileCount} of {j.files.length} files complete</span></span></div>
               {@render progressBar(done(j), total(j), j.status, 'Overall transfer progress')}
             </div>
             <div class="transfer-facts">

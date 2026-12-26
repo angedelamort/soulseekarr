@@ -22,7 +22,8 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GOAMD64=v1 GOARM64=v
 FROM alpine:3.24
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Soulseekarr" \
-      org.opencontainers.image.version="${VERSION}"
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="GPL-3.0"
 ENV PUID=1000 \
     PGID=1000
 RUN apk add --no-cache ca-certificates tzdata su-exec \
@@ -31,6 +32,7 @@ RUN apk add --no-cache ca-certificates tzdata su-exec \
 WORKDIR /config
 COPY --from=builder /out/soulseekd /usr/local/bin/soulseekd
 COPY deploy/synology/config.example.yaml /usr/local/share/soulseekarr/config.yaml
+COPY LICENSE.md /usr/local/share/licenses/soulseekarr/LICENSE.md
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 EXPOSE 8842/tcp 50300/tcp
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \

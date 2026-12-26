@@ -317,6 +317,30 @@ func TestSearchQueueAndLidarrConnection(t *testing.T) {
 	}
 	call(t, h, "GET", "/api/v1/transfers/uploads", nil, 200, admin)
 	call(t, h, "GET", transfer+"/lidarr", nil, 404, admin)
+	send := transfer + "/send-to-lidarr"
+	call(t, h, "POST", send, nil, 409, admin)
+	bridge := result[lidarrBridgeView](t, call(t, h, "PUT", path+"/bridge", map[string]any{"enabled": true}, 200, admin))
+	historyURL := sabnzbdPath + "?mode=history&apikey=" + bridge.SABnzbd.APIKey + "&category=" + app.LidarrCategory
+	type sabResponse struct {
+		History struct{ Slots []sabHistorySlot }
+	}
+	slots := func() []sabHistorySlot {
+		return result[sabResponse](t, call(t, h, "GET", historyURL, nil, 200, nil)).History.Slots
+	}
+	if len(slots()) != 0 {
+		t.Fatal("manual download appeared before sending")
+	}
+	for range 2 {
+		sent := result[app.Job](t, call(t, h, "POST", send, nil, 200, admin))
+		if !sent.Lidarr || !sent.Archived || sent.Status != "completed" {
+			t.Fatalf("unexpected sent transfer: %+v", sent)
+		}
+	}
+	items := slots()
+	if len(items) != 1 || items[0].ID != sabIDPrefix+job.ID || items[0].Status != "Completed" ||
+		items[0].Category != app.LidarrCategory || items[0].Title != job.Title || filepath.Base(items[0].Storage) != job.Directory {
+		t.Fatalf("unexpected Lidarr history: %+v", items)
+	}
 }
 
 type soulseekFixture struct {

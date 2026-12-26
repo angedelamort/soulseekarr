@@ -55,7 +55,7 @@ sequenceDiagram
 
 ### Docker (including Synology)
 
-Import an [AMD64 or ARM64 release image](deploy/synology/README.md#pick-the-archive) or build from the repository root.
+Import an [AMD64 or ARM64 release image](deploy/synology/README.md#pick-the-archive) or build from the repository root. Source and release archives are on [GitHub](https://github.com/angedelamort/soulseekarr).
 
 ```sh
 docker build -t angedelamort/soulseekarr:latest .
@@ -125,7 +125,9 @@ If Activity shows **Downloaded - Waiting to Import** with “No files found are 
 
 ### Downloads and your music library
 
-Lidarr grabs are imported automatically. A Lidarr grab stays in the queue while Soulseekarr retries missing peers or you replace unfinished tracks. Cancel the transfer when you want Lidarr to treat that grab as failed. You can also search and queue tracks or albums from Soulseekarr directly, then use Lidarr's **Wanted → Manual Import** to organize those downloads.
+Lidarr grabs are imported automatically. A Lidarr grab stays in the queue while Soulseekarr retries missing peers or you replace unfinished tracks. Cancel the transfer when you want Lidarr to treat that grab as failed.
+
+For an album you downloaded directly, right-click the completed transfer in **Transfers** or **History** and choose **Send to Lidarr**. The button in the Actions column does the same thing. Soulseekarr reports the original folder as a completed download through the SABnzbd bridge. Lidarr needs access to that folder and Completed Download Handling enabled. If the artist is missing, add them and let their albums refresh. Check **Activity → Queue** with **Show Unknown** enabled for unmatched downloads. If matching still fails, use **Wanted → Manual Import**.
 
 ```mermaid
 flowchart TD
@@ -197,3 +199,7 @@ go test -race ./...
 The race detector requires a C compiler. Browser tests use an isolated demo daemon. Go tests include local Soulseek network fixtures, persistent transfer recovery and the Lidarr bridge.
 
 [Implementation status and verified behavior](docs/implementation.md) · [Architecture](docs/architecture.md) · [Project design](PROJECT.md)
+
+## License
+
+Soulseekarr is licensed under the [GNU General Public License v3.0](LICENSE.md), the same license used by Lidarr and the other Arr apps.

@@ -39,6 +39,7 @@ export type LocalSource = { kind: 'download' | 'share'; job_id?: string; file_id
 export type LocalMatch = { source: LocalSource; file: Result }
 export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string; source_id?: string; local_source?: LocalSource }
 export type Job = {
+  lidarr?: boolean
   id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;
   error?: string; next_retry_at?: string; queue_position?: number; directory: string; files: JobFile[]; archived?: boolean; priority_file?: string
 }
@@ -142,6 +143,8 @@ export function jobGroup(j: Job): TransferGroup {
   if (j.status === 'completed') return 'completed'
   return 'queued'
 }
+export function jobDisplayStatus(j: Job) { return jobGroup(j) === 'active' ? 'transferring' : j.status }
+export function jobStatusLabel(j: Job) { return jobGroup(j) === 'active' ? states.transferring : states[j.status] || title(j.status) }
 export function jobAction(j: Job): [string, string] | undefined {
   if (['negotiating', 'file_connecting', 'transferring', 'remote_queued', 'queued', 'retry_wait'].includes(j.status)) return ['pause', 'Pause']
   if (j.status === 'paused') return ['resume', 'Resume']

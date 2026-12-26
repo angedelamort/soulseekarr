@@ -7,7 +7,7 @@ This proposal builds on [PROJECT.md](../PROJECT.md). The first experience to get
 | [UI/UX design](ui-ux.md) | Track and album discovery, transfer workflows, desktop and mobile layouts, and direct messaging. |
 | [Architecture](architecture.md) | Go service boundaries, live result delivery, durable transfers, deployment, and the first implementation milestones. |
 | [Protocol and dependency notes](protocol.md) | Documented protocol behavior, Go library candidates, and the tests needed to choose an engine. |
-| [Synology deployment](../deploy/synology/README.md) | Private GitHub release archives, AMD64 and ARM64 selection, and Container Manager project setup. |
+| [Synology deployment](../deploy/synology/README.md) | GitHub release archives, AMD64 and ARM64 selection, and Container Manager project setup. |
 | [Library import](library-import.md) | Move and rename completed music into an organized share with Lidarr or MusicBrainz-assisted matching. |
 | [Lidarr search and grab plan](lidarr-integration.md) | Find, grab, track, and import Soulseek releases from inside Lidarr. |
 | [Remote diagnostics and access](remote-diagnostics.md) | Synology setup checks, diagnostics API keys, and optional browser sign-in. |
