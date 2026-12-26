@@ -223,6 +223,17 @@ func (s *Service) stageSource(v *Job, fileID string, source Result, local *Local
 		return false, errStorage
 	}
 	replacement := &v.Files[index]
+	// Earlier selections in this batch may already have reset queued states
+	// on the draft. Capture the original state from the locked job.
+	old := s.jobs[v.ID].Files[index]
+	if old.SourceID != "" && len(old.PreviousSources) == 0 {
+		// Older versions only retained the album's original peer.
+		replacement.PreviousSources = append(replacement.PreviousSources, SourceAttempt{Peer: v.Peer, Status: "unknown"})
+	}
+	replacement.PreviousSources = append(replacement.PreviousSources, SourceAttempt{
+		Peer: old.Peer, Path: old.Path, Size: old.Size, Bytes: old.Bytes,
+		Status: old.Status, Attempts: old.Attempts, Error: old.Error, Local: old.LocalSource != nil,
+	})
 	replacement.Result = source
 	replacement.ID, replacement.Name = f.ID, f.Name
 	replacement.QueuedSource = QueuedSource{}

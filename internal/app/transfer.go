@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -63,17 +64,32 @@ type storedJob struct {
 	IncompleteRoot string `json:"incomplete_root,omitempty"`
 	LidarrHidden   bool   `json:"lidarr_hidden,omitempty"`
 }
+
+// SourceAttempt records the last observed state when a track changes source.
+// Only the current source on JobFile owns a live transfer and staging file.
+type SourceAttempt struct {
+	Peer     string `json:"peer"`
+	Path     string `json:"path,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Bytes    int64  `json:"downloaded_bytes"`
+	Status   string `json:"status"`
+	Attempts int    `json:"attempts"`
+	Error    string `json:"error,omitempty"`
+	Local    bool   `json:"local,omitempty"`
+}
+
 type JobFile struct {
 	Result
-	Local          string       `json:"local_name"`
-	Bytes          int64        `json:"downloaded_bytes"`
-	Status         string       `json:"status"`
-	Attempts       int          `json:"attempts"`
-	Rate           int64        `json:"bytes_per_second"`
-	Error          string       `json:"error,omitempty"`
-	SourceID       string       `json:"source_id,omitempty"`
-	LocalSource    *LocalSource `json:"local_source,omitempty"`
-	StagingVersion int          `json:"staging_version,omitempty"`
+	PreviousSources []SourceAttempt `json:"previous_sources,omitempty"`
+	Local           string          `json:"local_name"`
+	Bytes           int64           `json:"downloaded_bytes"`
+	Status          string          `json:"status"`
+	Attempts        int             `json:"attempts"`
+	Rate            int64           `json:"bytes_per_second"`
+	Error           string          `json:"error,omitempty"`
+	SourceID        string          `json:"source_id,omitempty"`
+	LocalSource     *LocalSource    `json:"local_source,omitempty"`
+	StagingVersion  int             `json:"staging_version,omitempty"`
 }
 
 func (s *Service) loadJobs() error {
@@ -152,7 +168,14 @@ func active(state string) bool {
 	}
 	return false
 }
-func cloneJob(j *Job) Job { x := *j; x.Files = append([]JobFile(nil), j.Files...); return x }
+func cloneJob(j *Job) Job {
+	x := *j
+	x.Files = append([]JobFile(nil), j.Files...)
+	for i := range x.Files {
+		x.Files[i].PreviousSources = slices.Clone(j.Files[i].PreviousSources)
+	}
+	return x
+}
 func encodeJob(j *Job) ([]byte, error) {
 	return json.Marshal(storedJob{Job: *j, DownloadRoot: j.DownloadRoot, IncompleteRoot: j.IncompleteRoot, LidarrHidden: j.LidarrHidden})
 }

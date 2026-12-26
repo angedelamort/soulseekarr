@@ -37,7 +37,14 @@ export type Filters = {
 }
 export type LocalSource = { kind: 'download' | 'share'; job_id?: string; file_id?: string; path?: string; modified_at?: string }
 export type LocalMatch = { source: LocalSource; file: Result }
-export type JobFile = Result & { downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string; source_id?: string; local_source?: LocalSource }
+export type SourceAttempt = {
+  peer: string; path?: string; size?: number; downloaded_bytes: number; status: string
+  attempts: number; error?: string; local?: boolean
+}
+export type JobFile = Result & {
+  downloaded_bytes: number; bytes_per_second: number; status: string; attempts: number; error?: string
+  source_id?: string; local_source?: LocalSource; previous_sources?: SourceAttempt[]
+}
 export type Job = {
   lidarr?: boolean
   id: string; title: string; peer: string; destination_profile: string; status: string; updated_at: string; created_at: string;

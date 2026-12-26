@@ -254,11 +254,20 @@ test('matches another peer or local file to an unfinished album track', async ({
     expect(route.request().postDataJSON()).toEqual({ search_id: 'release-search', matches: [
       { file_id: '1', result_id: 'alt-1' }, { file_id: '2', result_id: 'alt-2' },
     ] })
+    for (const i of [1, 2]) {
+      Object.assign(job.files[i], { source_id: 'alt-' + i, peer: 'album-peer', status: 'queued' })
+    }
     return route.fulfill({ json: job })
   })
   await page.route('**/api/v1/transfers/match-album/files/1/replace-source', route => {
     expect(route.request().postDataJSON()).toEqual({ search_id: search.id, result_id: alternate.id })
-    Object.assign(job.files[1], { source_id: alternate.id, peer: alternate.peer, status: 'queued' })
+    Object.assign(job.files[1], {
+      source_id: alternate.id, peer: alternate.peer, path: alternate.path, status: 'queued',
+      previous_sources: [
+        { peer: job.peer, path: job.files[1].path, status: 'failed', size, downloaded_bytes: 1024, attempts: 4, error: 'Upload failed.' },
+        { peer: 'album-peer', path: 'Edition\\10 - Alternate.flac', status: 'remote_queued', size, downloaded_bytes: 0, attempts: 1 },
+      ],
+    })
     job.status = 'queued'
     return route.fulfill({ json: job })
   })
@@ -268,6 +277,7 @@ test('matches another peer or local file to an unfinished album track', async ({
   await page.route('**/api/v1/transfers/match-album/files/2/replace-source', route => {
     expect(route.request().postDataJSON()).toEqual({ local_source: { kind: 'share', path: local.path } })
     Object.assign(job.files[2], { source_id: local.id, peer: local.peer, local_source: { kind: 'share', path: local.path }, status: 'queued' })
+    Object.assign(job.files[1], { status: 'transferring', downloaded_bytes: size / 2, bytes_per_second: 65536 })
     return route.fulfill({ json: job })
   })
   await page.goto('/#transfers/' + job.id)
@@ -281,6 +291,8 @@ test('matches another peer or local file to an unfinished album track', async ({
   await expect(release.getByText(/My Plan/)).toHaveCount(0)
   await release.getByRole('button', { name: 'Attach selected' }).click()
   await expect(release).toHaveCount(0)
+  await expect(detail.getByText('Source · album-peer')).toHaveCount(2)
+  await detail.getByRole('button', { name: 'Collapse sources' }).click()
   await detail.getByRole('button', { name: 'Match another version of ' + job.files[1].name }).click()
   const dialog = page.getByRole('dialog', { name: 'Match another version' })
   await expect(dialog.getByRole('textbox', { name: 'Find replacement file' })).toHaveValue(search.query)
@@ -290,6 +302,18 @@ test('matches another peer or local file to an unfinished album track', async ({
   await dialog.getByRole('button', { name: 'Attach to album' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(detail.getByText('Source · another-peer')).toBeVisible()
+  const toggle = detail.getByRole('button', { name: /3 sources/ })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const original = detail.getByRole('row').filter({ hasText: 'Peer · semicolon7645' }).filter({ hasText: job.files[1].name })
+  await expect(original).toContainText('Upload failed.')
+  await expect(original).toContainText('4 attempts')
+  await expect(detail.getByRole('row').filter({ hasText: 'Peer · album-peer' })).toContainText('10 - Alternate.flac')
+  await expect(detail.getByRole('row').filter({ hasText: 'another-peer' })).toContainText(alternate.name)
+  await toggle.click()
+  await expect(original).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(original).toBeVisible()
   await detail.getByRole('button', { name: 'Match another version of ' + job.files[2].name }).click()
   await dialog.getByRole('button', { name: 'Local files' }).click()
   await dialog.getByRole('button', { name: 'Search', exact: true }).click()
@@ -297,6 +321,16 @@ test('matches another peer or local file to an unfinished album track', async ({
   await dialog.getByRole('button', { name: 'Attach to album' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(detail.getByText('Source · Shared library')).toBeVisible()
+  const live = detail.getByRole('row').filter({ hasText: 'Current' }).filter({ hasText: 'another-peer' })
+  await expect(live).toContainText('Downloading')
+  await expect(live).toContainText('50.0%')
+  await expect(live).toContainText('64 KiB/s')
+  await expect(original).toContainText('Failed')
+  await expect(detail.getByText('History unavailable')).toBeVisible()
+  await detail.getByRole('button', { name: 'Collapse sources' }).click()
+  await expect(detail.getByText('History unavailable')).toHaveCount(0)
+  await detail.getByRole('button', { name: 'Expand sources' }).click()
+  await expect(original).toBeVisible()
   await expect(detail.getByRole('button', { name: 'Play ' + job.files[0].name })).toBeVisible()
 })
 

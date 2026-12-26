@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -81,6 +82,38 @@ func (n *replacementFixture) Download(ctx context.Context, peer string, f engine
 		}
 	}
 	return engine.ErrDenied
+}
+
+func TestTrackSourceHistorySurvivesRepeatedMatches(t *testing.T) {
+	job := Job{ID: "job", DownloadRoot: t.TempDir(), Status: "failed", Peer: "first", Files: []JobFile{{
+		Result: newResult("first", engine.File{Path: "Original/Track.flac", Size: 100}),
+		Local: "Track.flac", Status: "failed", Attempts: 4, Error: "upload failed", Bytes: 25,
+	}}}
+	service := &Service{jobs: map[string]*Job{job.ID: &job}}
+	for _, peer := range []string{"second", "third"} {
+		draft := cloneJob(&job)
+		source := newResult(peer, engine.File{Path: peer + "/Alternate.flac", Size: 120})
+		if applied, err := service.stageSource(&draft, job.Files[0].ID, source, nil); err != nil || !applied {
+			t.Fatalf("stage %s: %v", peer, err)
+		}
+		job = draft
+		job.Files[0].Status = "remote_queued"
+	}
+	data, err := encodeJob(&job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved storedJob
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	file := saved.Files[0]
+	history := file.PreviousSources
+	if file.Peer != "third" || file.Name != "Track.flac" || len(history) != 2 ||
+		history[0].Peer != "first" || history[0].Bytes != 25 || history[0].Attempts != 4 ||
+		history[1].Peer != "second" || history[1].Path != "second/Alternate.flac" || history[1].Status != "remote_queued" {
+		t.Fatalf("incorrect saved sources: %+v", file)
+	}
 }
 
 func TestReplacementSourcesCompleteExistingAlbum(t *testing.T) {
@@ -177,6 +210,11 @@ func TestReplacementSourcesCompleteExistingAlbum(t *testing.T) {
 		}
 	}
 	replaced := replace(job.ID, ids[1], ReplacementRequest{SearchID: alt.Search.ID, ResultID: alt.Items[0].ID})
+	history := replaced.Files[1].PreviousSources
+	if len(history) != 1 || history[0].Peer != "original_peer" || history[0].Path != failed.Files[1].Path ||
+		history[0].Status != "failed" || history[0].Bytes != 3 || history[0].Error != failed.Files[1].Error {
+		t.Fatalf("missing original attempt: %+v", history)
+	}
 	if replaced.ID != job.ID || replaced.Directory != job.Directory || replaced.Files[1].ID != ids[1] || replaced.Files[1].SourceID != alt.Items[0].ID || replaced.Files[1].Peer != "replacement_peer" || replaced.Files[1].Bytes != 0 {
 		t.Fatalf("replacement did not preserve the logical file and job: %+v", replaced)
 	}
@@ -258,5 +296,10 @@ func TestReplacementSourcesCompleteExistingAlbum(t *testing.T) {
 	if updated.Files[0].SourceID != first || updated.Files[1].SourceID != last {
 		t.Fatal("incorrect track mapping")
 	}
-	untilJob(t, s, batch.ID, "completed")
+	final := untilJob(t, s, batch.ID, "completed")
+	for _, file := range final.Files {
+		if len(file.PreviousSources) != 1 || file.PreviousSources[0].Peer != "original_peer" || file.Status != "completed" {
+			t.Fatalf("source history lost after release completed: %+v", file)
+		}
+	}
 }

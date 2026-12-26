@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte'
   import MatchSource from './MatchSource.svelte'
   import { api, bytes, title, states, total, done, jobGroup, jobAction, jobDisplayStatus, jobStatusLabel, playableFormat, fileAction, retryFile } from './model'
-  import type { BrowseTarget, Job, JobFile, PlayerTrack, TransferGroup, Upload } from './model'
+  import type { BrowseTarget, Job, JobFile, SourceAttempt, PlayerTrack, TransferGroup, Upload } from './model'
 
   let { selectedJob, revision, online, showError, notify, find, select, onPlay, onBrowse }: {
     selectedJob: string; revision: number; online: boolean; showError: (e: unknown) => void; notify: (text: string) => void; find: (query: string) => void;
@@ -25,6 +25,23 @@
   let tab = $state<TransferGroup>('all')
   let detailTab = $state<(typeof detailTabs)[number]>('General')
   let fileFilter = $state('all')
+  let collapsedTracks = $state<string[]>([])
+
+  function toggleTrack(id: string) {
+    collapsedTracks = collapsedTracks.includes(id) ? collapsedTracks.filter(track => track !== id) : [...collapsedTracks, id]
+  }
+
+  function priorSources(job: Job, file: JobFile): SourceAttempt[] {
+    // v0.1.15 retained the original peer on the job but discarded its attempt details.
+    return file.previous_sources?.length ? file.previous_sources : [
+      { peer: job.peer, status: 'unknown', downloaded_bytes: 0, attempts: 0 },
+    ]
+  }
+
+  function sourceName(path: string | undefined, fallback: string) {
+    return path?.split(/[\\/]/).pop() || fallback
+  }
+
   let jobs = $state<Job[]>([])
   let uploads = $state<Upload[]>([])
   let counts = $state<Record<TransferGroup, number>>({ all: 0, active: 0, queued: 0, completed: 0, needs_attention: 0, history: 0, outgoing: 0 })
@@ -39,6 +56,7 @@
   let matchingJob = $derived(jobs.find(j => j.id === matching?.job))
   let matchingFile = $derived(matchingJob?.files.find(f => f.id === matching?.file))
   let focused = $derived(jobs.find(j => j.id === selectedJob))
+  let matchedTracks = $derived(focused?.files.filter(f => f.source_id) ?? [])
   let focusedUpload = $derived(uploads.find(u => u.id === selectedJob))
   let visible = $derived.by((): TransferRow[] => tab === 'outgoing'
     ? uploads.map(u => ({ id: u.id, name: uploadName(u), peer: u.peer, size: u.size, transferred: u.uploaded_bytes, speed: u.bytes_per_second,
@@ -139,6 +157,7 @@
     void selectedJob
     detailTab = 'General'
     fileFilter = 'all'
+    collapsedTracks = []
   })
   $effect(() => {
     if (tab !== 'outgoing') return
@@ -222,8 +241,10 @@
   }
   function attached(updated: Job, count?: number) {
     applied = ++request
+    const changed = updated.files.filter(f => f.source_id !== focused?.files.find(old => old.id === f.id)?.source_id)
     jobs = jobs.map(j => j.id === updated.id ? updated : j)
     if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
+    collapsedTracks = collapsedTracks.filter(id => !changed.some(f => f.id === id))
     matching = undefined
     notify(count && count > 1 ? count + ' tracks matched to another release' : 'Replacement attached to the album')
     void load()
@@ -397,7 +418,15 @@
               <span>{fileCount} of {j.files.length} files complete · {j.files.length - fileCount} remaining</span>
               {#if j.files.length > 1 && !['completed', 'canceled', 'verifying'].includes(j.status)}
                 {@const missing = j.files.find(f => f.status !== 'completed')}
-                {#if missing}<button class="text-button" disabled={!online} onclick={() => matching = { job: j.id, file: missing.id, release: true }}>Match another release</button>{/if}
+                {#if missing}
+                  <button class="release-action" disabled={!online} onclick={() => matching = { job: j.id, file: missing.id, release: true }}>
+                    <Icon name="Search" size={15} />Match another release
+                  </button>
+                {/if}
+              {/if}
+              {#if matchedTracks.length}
+                {@const anyOpen = matchedTracks.some(track => !collapsedTracks.includes(track.id))}
+                <button class="text-button" onclick={() => collapsedTracks = anyOpen ? matchedTracks.map(track => track.id) : []}>{anyOpen ? 'Collapse sources' : 'Expand sources'}</button>
               {/if}
               <select aria-label="Filter transfer files" bind:value={fileFilter}><option value="all">All files</option><option value="incomplete">Missing / incomplete</option><option value="completed">Downloaded</option></select>
             </div>
@@ -408,7 +437,19 @@
                   {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed')) as f (f.id)}
                     {@const nextAction = fileAction(j.status, f.status)}
                     <tr class="content-file" class:downloaded={f.status === 'completed'}>
-                      <td class="content-name"><span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>{#if f.source_id}<small class="replacement-source" title={f.path}>Source · {f.peer}</small>{/if}{#if f.error}<small class="file-error">{f.error}</small>{/if}</td>
+                      <td class="content-name">
+                        {#if f.source_id}
+                          <button class="content-file-name track-toggle" aria-expanded={!collapsedTracks.includes(f.id)} onclick={() => toggleTrack(f.id)}>
+                            <span aria-hidden="true">{collapsedTracks.includes(f.id) ? '+' : '−'}</span>
+                            <strong title={f.name}>{f.name}</strong>
+                            <small>{(f.previous_sources?.length || 1) + 1} sources</small>
+                          </button>
+                          {#if collapsedTracks.includes(f.id)}<small class="replacement-source" title={f.path}>Source · {f.peer}</small>{/if}
+                        {:else}
+                          <span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>
+                        {/if}
+                        {#if f.error && (!f.source_id || collapsedTracks.includes(f.id))}<small class="file-error">{f.error}</small>{/if}
+                      </td>
                       <td class="content-size numeric">{bytes(f.size)}</td>
                       <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Progress for ' + f.name)}</td>
                       <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if j.priority_file === f.id && f.status === 'queued'}<small>Next file</small>{/if}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
@@ -420,6 +461,45 @@
                         {#if f.status === 'completed' && playableFormat(f.format)}<button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={15} /></button>{/if}
                       </div></td>
                     </tr>
+                    {#if f.source_id && !collapsedTracks.includes(f.id)}
+                      <tr class="content-file source-row current-source">
+                        <td class="content-name">
+                          <div class="source-identity" title={f.peer + ' · ' + f.path}>
+                            <strong>{sourceName(f.path, f.name)}</strong>
+                            <span>Source · {f.peer}</span>
+                          </div>
+                          {#if f.error}<small class="file-error">{f.error}</small>{/if}
+                        </td>
+                        <td class="content-size numeric">{bytes(f.size)}</td>
+                        <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Source progress for ' + f.peer + ' · ' + f.name)}</td>
+                        <td class="content-state">
+                          {@render statusBadge(f.status, f.local_source && f.status === 'transferring' ? 'Copying' : states[f.status] || title(f.status))}
+                          {#if f.status === 'remote_queued' && j.status === 'remote_queued' && j.queue_position}<small>Position {j.queue_position}</small>{/if}
+                        </td>
+                        <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
+                        <td class="content-actions">Current · {f.attempts} {f.attempts === 1 ? 'attempt' : 'attempts'}</td>
+                      </tr>
+                      {#each priorSources(j, f) as source, index}
+                        <tr class="content-file source-row previous-source">
+                          <td class="content-name">
+                            <div class="source-identity" title={source.path ? source.peer + ' · ' + source.path : source.peer}>
+                              <strong>{sourceName(source.path, f.name)}</strong>
+                              <span>{source.local ? 'Local' : 'Peer'} · {source.peer}</span>
+                            </div>
+                            {#if source.error}<small class="file-error">{source.error}</small>{/if}
+                          </td>
+                          <td class="content-size numeric">{source.size ? bytes(source.size) : '—'}</td>
+                          <td class="content-progress">{#if source.size}{@render progressBar(source.downloaded_bytes, source.size, source.status, 'Last progress for ' + source.peer + ' · ' + f.name)}{:else}—{/if}</td>
+                          <td class="content-state">
+                            {#if source.status === 'failed'}{@render statusBadge('failed', 'Failed')}
+                            {:else if source.status === 'unknown'}History unavailable
+                            {:else}Replaced<small>Last state · {states[source.status] || title(source.status)}</small>{/if}
+                          </td>
+                          <td class="content-rate numeric">—</td>
+                          <td class="content-actions">{index === 0 ? 'Original' : 'Previous'}{#if source.attempts} · {source.attempts} {source.attempts === 1 ? 'attempt' : 'attempts'}{/if}</td>
+                        </tr>
+                      {/each}
+                    {/if}
                   {:else}<tr><td colspan="6" class="content-empty muted">No {fileFilter === 'completed' ? 'downloaded' : 'incomplete'} files</td></tr>{/each}
                 </tbody>
               </table>
