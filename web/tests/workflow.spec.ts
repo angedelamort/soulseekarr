@@ -235,6 +235,9 @@ test('matches another peer or local file to an unfinished album track', async ({
   const search = { id: 'matching-search', query: 'aespa Til We Die', count: 2, status: 'finished' }
   await page.route('**/api/v1/searches', route => {
     if (route.request().method() !== 'POST') return route.continue()
+    if (route.request().postDataJSON().query === 'aespa LEMONADE') {
+      return route.fulfill({ json: { ...search, id: 'release-search' } })
+    }
     expect(route.request().postDataJSON()).toMatchObject({ query: search.query, filters: { extensions: ['flac'], min_sample_rate: 96000 } })
     expect(route.request().postDataJSON().filters.min_size).toBeLessThan(size)
     expect(route.request().postDataJSON().filters.max_size).toBeGreaterThan(size)
@@ -243,6 +246,16 @@ test('matches another peer or local file to an unfinished album track', async ({
   await page.route(/\/api\/v1\/searches\/matching-search\/results\?/, route => route.fulfill({ json: {
     items: [alternate, { ...alternate, id: 'different-quality', peer: 'lower-quality', sample_rate: 44100 }], total: 2, revision: 2, search,
   } }))
+  await page.route(/\/api\/v1\/searches\/release-search\/results\?/, route => route.fulfill({ json: {
+    items: [1, 2].map(i => ({ ...job.files[i], id: 'alt-' + i, peer: 'album-peer', folder: 'Alternate', name: job.files[i].name.split(' - ').slice(2).join(' - ') })),
+    total: 2, revision: 1, search: { ...search, id: 'release-search' },
+  } }))
+  await page.route('**/api/v1/transfers/match-album/replace-release', route => {
+    expect(route.request().postDataJSON()).toEqual({ search_id: 'release-search', matches: [
+      { file_id: '1', result_id: 'alt-1' }, { file_id: '2', result_id: 'alt-2' },
+    ] })
+    return route.fulfill({ json: job })
+  })
   await page.route('**/api/v1/transfers/match-album/files/1/replace-source', route => {
     expect(route.request().postDataJSON()).toEqual({ search_id: search.id, result_id: alternate.id })
     Object.assign(job.files[1], { source_id: alternate.id, peer: alternate.peer, status: 'queued' })
@@ -260,6 +273,14 @@ test('matches another peer or local file to an unfinished album track', async ({
   await page.goto('/#transfers/' + job.id)
   const detail = page.getByRole('region', { name: 'Transfer details' })
   await detail.getByRole('button', { name: 'Content', exact: true }).click()
+  await detail.getByRole('button', { name: 'Match another release' }).click()
+  const release = page.getByRole('dialog', { name: 'Match another release' })
+  await release.getByRole('button', { name: 'Search releases' }).click()
+  await release.getByRole('combobox', { name: 'Release folder' }).selectOption({ index: 1 })
+  await expect(release.getByText(/2 of 2 selected/)).toBeVisible()
+  await expect(release.getByText(/My Plan/)).toHaveCount(0)
+  await release.getByRole('button', { name: 'Attach selected' }).click()
+  await expect(release).toHaveCount(0)
   await detail.getByRole('button', { name: 'Match another version of ' + job.files[1].name }).click()
   const dialog = page.getByRole('dialog', { name: 'Match another version' })
   await expect(dialog.getByRole('textbox', { name: 'Find replacement file' })).toHaveValue(search.query)

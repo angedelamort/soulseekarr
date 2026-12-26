@@ -105,6 +105,17 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 		v, err := s.app.RetryFile(r.PathValue("id"), r.PathValue("file"))
 		respond(w, r, 200, v, err)
 	})
+	op("POST /api/v1/transfers/{id}/replace-release", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			SearchID string           `json:"search_id"`
+			Matches  []app.TrackMatch `json:"matches"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		v, err := s.app.ReplaceRelease(r.PathValue("id"), in.SearchID, in.Matches)
+		respond(w, r, 200, v, err)
+	})
 	op("POST /api/v1/transfers/{id}/files/{file}/replace-source", func(w http.ResponseWriter, r *http.Request) {
 		var in app.ReplacementRequest
 		if !read(w, r, &in) {

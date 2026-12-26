@@ -35,6 +35,13 @@ func (n *replacementFixture) Status() engine.Status {
 }
 
 func (n *replacementFixture) Search(token uint32, query string) error {
+	if query == "release" {
+		n.reply(engine.Reply{Peer: "replacement_peer", Token: token, Files: []engine.File{
+			{Path: "Alternate/02.flac", Size: int64(len(n.alternate))},
+			{Path: "Alternate/03.flac", Size: int64(len(n.alternate))},
+		}})
+		return nil
+	}
 	if query == "replacement" {
 		n.reply(engine.Reply{Peer: "replacement_peer", Token: token, Files: []engine.File{
 			{Path: "Fixture\\Alternate Album\\02 - Second.flac", Size: int64(len(n.alternate))},
@@ -134,6 +141,23 @@ func TestReplacementSourcesCompleteExistingAlbum(t *testing.T) {
 	if failed.Files[0].Status != "completed" || failed.Files[1].Bytes != 3 {
 		t.Fatalf("unexpected original job: %+v", failed.Files)
 	}
+	release := search("release")
+	if len(release.Items) != 2 {
+		t.Fatal("missing release files")
+	}
+	first, last := release.Items[0].ID, release.Items[1].ID
+	_, err = s.ReplaceRelease(job.ID, release.Search.ID, []TrackMatch{{ids[1], first}, {ids[0], last}})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("completed track accepted: %v", err)
+	}
+	unchanged, err := s.Job(job.ID)
+	if err != nil || unchanged.Files[1].SourceID != "" || unchanged.Files[1].Bytes != 3 {
+		t.Fatal("invalid batch changed a partial file")
+	}
+	_, err = s.ReplaceRelease(job.ID, release.Search.ID, []TrackMatch{{ids[1], first}, {ids[2], first}})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("duplicate source accepted: %v", err)
+	}
 	alt := search("replacement")
 	if len(alt.Items) != 1 {
 		t.Fatalf("unexpected replacement results: %+v", alt)
@@ -220,4 +244,19 @@ func TestReplacementSourcesCompleteExistingAlbum(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(c.Transfers.CompletedDir, second.Directory, second.Files[0].Local)); err != nil || !bytes.Equal(got, fixture.alternate) {
 		t.Fatalf("copy from completed download differs: %q, %v", got, err)
 	}
+
+	fixture.offline.Store(false)
+	batch, err := s.Queue(QueueRequest{SearchID: original.Search.ID, ResultIDs: ids[1:], Destination: "music"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	untilJob(t, s, batch.ID, "failed")
+	updated, err := s.ReplaceRelease(batch.ID, release.Search.ID, []TrackMatch{{ids[1], first}, {ids[2], last}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Files[0].SourceID != first || updated.Files[1].SourceID != last {
+		t.Fatal("incorrect track mapping")
+	}
+	untilJob(t, s, batch.ID, "completed")
 }

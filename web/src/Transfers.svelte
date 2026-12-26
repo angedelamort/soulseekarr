@@ -35,7 +35,7 @@
   let loading = $state(true)
   let clearing = $state(false)
   let pending = $state<string[]>([])
-  let matching = $state<{ job: string; file: string }>()
+  let matching = $state<{ job: string; file: string; release?: boolean }>()
   let matchingJob = $derived(jobs.find(j => j.id === matching?.job))
   let matchingFile = $derived(matchingJob?.files.find(f => f.id === matching?.file))
   let focused = $derived(jobs.find(j => j.id === selectedJob))
@@ -220,12 +220,12 @@
     } catch (e) { showError(e) }
     finally { pending = pending.filter(id => id !== j.id) }
   }
-  function attached(updated: Job) {
+  function attached(updated: Job, count?: number) {
     applied = ++request
     jobs = jobs.map(j => j.id === updated.id ? updated : j)
     if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
     matching = undefined
-    notify('Replacement attached to the album')
+    notify(count && count > 1 ? count + ' tracks matched to another release' : 'Replacement attached to the album')
     void load()
   }
   async function clearCompleted() {
@@ -395,6 +395,10 @@
           <div class="transfer-content transfer-detail-body">
             <div class="transfer-content-toolbar row spread wrap">
               <span>{fileCount} of {j.files.length} files complete · {j.files.length - fileCount} remaining</span>
+              {#if j.files.length > 1 && !['completed', 'canceled', 'verifying'].includes(j.status)}
+                {@const missing = j.files.find(f => f.status !== 'completed')}
+                {#if missing}<button class="text-button" disabled={!online} onclick={() => matching = { job: j.id, file: missing.id, release: true }}>Match another release</button>{/if}
+              {/if}
               <select aria-label="Filter transfer files" bind:value={fileFilter}><option value="all">All files</option><option value="incomplete">Missing / incomplete</option><option value="completed">Downloaded</option></select>
             </div>
             <div class="transfer-content-scroll">
@@ -472,5 +476,5 @@
   </div>
 </div>
 {#if matching && matchingJob && matchingFile}
-  {#key matching.job + ':' + matching.file}<MatchSource job={matchingJob} file={matchingFile} {online} onClose={() => matching = undefined} onAttached={attached} />{/key}
+  {#key matching.job + ':' + matching.file}<MatchSource release={matching.release} job={matchingJob} file={matchingFile} {online} onClose={() => matching = undefined} onAttached={attached} />{/key}
 {/if}

@@ -1,17 +1,18 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
+  import ReleaseTracks from './ReleaseTracks.svelte'
   import Icon from './Icon.svelte'
   import { api, bytes, availability, quality, fileSourcePath, RequestError } from './model'
   import type { Job, JobFile, Result, LocalMatch, LocalSource, Filters, Search, Page } from './model'
 
-  let { job, file, online, onClose, onAttached }: {
-    job: Job; file: JobFile; online: boolean; onClose: () => void; onAttached: (job: Job) => void
+  let { release = false, job, file, online, onClose, onAttached }: {
+    release?: boolean; job: Job; file: JobFile; online: boolean; onClose: () => void; onAttached: (job: Job, count?: number) => void
   } = $props()
 
   type Candidate = { file: Result; local?: LocalSource }
   const MiB = 1024 * 1024
-  let tab = $state<'soulseek' | 'local'>(untrack(() => online ? 'soulseek' : 'local'))
-  let query = $state(untrack(() => searchQuery(job, file)))
+  let tab = $state<'soulseek' | 'local'>(untrack(() => release || online ? 'soulseek' : 'local'))
+  let query = $state(untrack(() => release ? job.title.replace(/\[(flac|mp3|wav|m4a|ogg|opus)\]$/i, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : searchQuery(job, file)))
   let minSize = $state<number | undefined>(untrack(() => Math.floor(file.size * 0.9 / MiB * 10) / 10))
   let maxSize = $state<number | undefined>(untrack(() => Math.ceil(file.size * 1.1 / MiB * 10) / 10))
   let minRate = $state<number | undefined>(untrack(() => file.sample_rate ?? undefined))
@@ -72,7 +73,7 @@
     const id = ++request
     stopActiveSearch()
     selected = ''; candidates = []; nextCursor = ''; error = ''; searched = true; busy = true
-    activeFilters = filters()
+    activeFilters = release ? { extensions: [...new Set(job.files.filter(f => f.status !== 'completed').map(f => f.format))] } : filters()
     try {
       if (tab === 'local') {
         const matches = await api<LocalMatch[]>(fileSourcePath(job.id, file.id) + '/local-matches', 'POST', { query: query.trim(), filters: activeFilters })
@@ -87,7 +88,7 @@
     finally { if (id === request && alive) busy = false }
   }
   async function loadResults(id: number, searchID: string, cursor = '') {
-    const params = new URLSearchParams({ sort: 'recommended', limit: '120', filters: JSON.stringify(activeFilters) })
+    const params = new URLSearchParams({ sort: 'recommended', limit: release ? '250' : '120', filters: JSON.stringify(activeFilters) })
     if (cursor) params.set('cursor', cursor)
     try {
       const page = await api<Page>('/searches/' + searchID + '/results?' + params)
@@ -97,12 +98,23 @@
       candidates = cursor ? [...candidates, ...results.filter(candidate => !candidates.some(previous => previous.file.id === candidate.file.id))] : results
       nextCursor = page.next_cursor || ''
       if (page.search.status === 'running') timer = setTimeout(() => void loadResults(id, searchID), 1000)
-    } catch (e) { if (id === request && alive) error = e instanceof Error ? e.message : 'Could not load search results.' }
+    } catch (e) {
+      if (id !== request || !alive) return
+      if (e instanceof RequestError && e.status === 404) {
+        search = undefined
+        candidates = []
+        nextCursor = ''
+        error = 'These search results have expired. Search again to refresh them.'
+      } else {
+        error = e instanceof Error ? e.message : 'Could not load search results.'
+      }
+    }
   }
-  async function attach() {
+  async function attach(matches?: {file_id: string; result_id: string}[]) {
     const candidate = choice
-    if (!candidate || incompatibility(candidate.file) || attaching || file.status === 'completed') return
-    const source = candidate.local ? { local_source: candidate.local } : { search_id: search?.id, result_id: candidate.file.id }
+    if (attaching || (!matches && (!candidate || incompatibility(candidate.file) || file.status === 'completed'))) return
+    const endpoint = matches ? '/transfers/' + encodeURIComponent(job.id) + '/replace-release' : fileSourcePath(job.id, file.id) + '/replace-source'
+    const source = matches ? { search_id: search?.id, matches } : candidate?.local ? { local_source: candidate.local } : { search_id: search?.id, result_id: candidate?.file.id }
     attaching = true; error = ''
     let paused = false
     try {
@@ -112,15 +124,20 @@
       }
       for (let attempt = 0; ; attempt++) {
         try {
-          const updated = await api<Job>(fileSourcePath(job.id, file.id) + '/replace-source', 'POST', source)
-          onAttached(updated)
+          const updated = await api<Job>(endpoint, 'POST', source)
+          onAttached(updated, matches?.length)
           return
         } catch (e) {
           if (!paused || attempt >= 5 || !(e instanceof RequestError) || e.status !== 409 || !e.message.includes('pause the transfer')) throw e
           await new Promise(resolve => setTimeout(resolve, 250))
         }
       }
-    } catch (e) { error = e instanceof Error ? e.message : 'Could not attach the file.' }
+    } catch (e) {
+      error = e instanceof RequestError && e.status === 404
+        ? 'The transfer or selected source is no longer available. Refresh the transfer and search again.'
+        : e instanceof Error ? e.message : 'Could not attach the file.'
+      if (paused) error += ' The transfer was paused.'
+    }
     finally { attaching = false }
   }
   function duration(seconds: number | null) { return seconds == null ? '—' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') }
@@ -129,11 +146,17 @@
 </script>
 
 <div class="browse-modal-backdrop" role="presentation" onclick={e => { if (e.target === e.currentTarget) close() }}>
-  <div class="match-modal panel" role="dialog" aria-modal="true" aria-label="Match another version">
+  <div class="match-modal panel" role="dialog" aria-modal="true" aria-label={release ? "Match another release" : "Match another version"}>
     <header class="row spread">
-      <h2>Match another version</h2>
+      <h2>{release ? 'Match another release' : 'Match another version'}</h2>
       <button class="icon-button" disabled={attaching} aria-label="Close match dialog" onclick={close}><Icon name="close" size={18} /></button>
     </header>
+    {#if release}
+      <form class="row wrap" onsubmit={e => { e.preventDefault(); void runSearch() }}>
+        <input style="flex: 1; min-width: 0" aria-label="Release title" bind:value={query} maxlength="300" />
+        <button class="primary" disabled={busy || attaching || !online || query.trim().length < 2}>Search releases</button>
+      </form>
+    {:else}
     <div class="match-target"><strong>{file.name}</strong><span>{job.title}</span><small>{file.format.toUpperCase()} · {quality(file)} · {bytes(file.size)} · {duration(file.duration)}</small></div>
     <div class="row spread wrap">
       <div class="segments" aria-label="Replacement sources"><button class:current={tab === 'soulseek'} aria-pressed={tab === 'soulseek'} onclick={() => switchTab('soulseek')}>Soulseek</button><button class:current={tab === 'local'} aria-pressed={tab === 'local'} onclick={() => switchTab('local')}>Local files</button></div>
@@ -147,7 +170,12 @@
       {#if tab === 'soulseek'}<label>Min sample rate (Hz)<input type="number" min="0" bind:value={minRate} /></label>{/if}
       <button class="primary" disabled={busy || attaching || (tab === 'soulseek' && (!online || query.trim().length < 2))}><Icon name="Search" size={16} />Search</button>
     </form>
+    {/if}
     {#if error}<div class="alert" role="alert">{error}</div>{/if}
+    {#if release}
+      <ReleaseTracks {job} results={candidates.map(c => c.file)} {attaching} {running} {searched} searching={busy || search?.status === 'running'} {attach} {close} />
+      {#if nextCursor && search && search.status !== 'running'}<button disabled={attaching} onclick={() => search && loadResults(request, search.id, nextCursor)}>Load more files</button>{/if}
+    {:else}
     <div class="match-results" aria-label="Replacement candidates">
       {#if candidates.length}
         <div class="match-result-grid match-result-head"><span>File / source</span><span>Quality</span><span>Size</span><span>{tab === 'soulseek' ? 'Availability' : 'Location'}</span></div>
@@ -165,7 +193,8 @@
     </div>
     <footer class="row spread wrap">
       <span class="muted">{search?.status === 'running' ? 'Searching peers…' : candidates.length + ' matches'}{#if choice} · {choice.file.name} from {choice.file.peer}{/if}</span>
-      <div class="row"><button disabled={attaching} onclick={close}>Cancel</button><button class="primary" disabled={!choice || Boolean(choice && incompatibility(choice.file)) || attaching || file.status === 'completed' || job.status === 'verifying' || job.status === 'canceled'} onclick={attach}>{attaching ? 'Attaching…' : running ? 'Pause & attach' : 'Attach to album'}</button></div>
+      <div class="row"><button disabled={attaching} onclick={close}>Cancel</button><button class="primary" disabled={!choice || Boolean(choice && incompatibility(choice.file)) || attaching || file.status === 'completed' || job.status === 'verifying' || job.status === 'canceled'} onclick={() => attach()}>{attaching ? 'Attaching…' : running ? 'Pause & attach' : 'Attach to album'}</button></div>
     </footer>
+    {/if}
   </div>
 </div>

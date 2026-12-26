@@ -321,6 +321,38 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/replace-release:
+    post:
+      operationId: replaceTransferRelease
+      summary: Apply selected track sources from one peer folder in a single update
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [search_id, matches]
+              properties:
+                search_id: { type: string }
+                matches:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [file_id, result_id]
+                    properties:
+                      file_id: { type: string }
+                      result_id: { type: string }
+      responses:
+        '200':
+          description: Updated transfer with selected files queued
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/transfers/{id}/files/{file}/replace-source:
     post:
       operationId: replaceTransferFileSource

@@ -86,7 +86,7 @@ func (c *Client) downloadFile(ctx context.Context, user string, f File, offset i
 		if errors.Is(err, ErrOffline) {
 			message = "Soulseek disconnected before the file could be requested."
 		} else if errors.Is(err, ErrBusy) {
-			message = "Soulseekarr could not reserve a peer connection."
+			message = "Soulseekarr reached its connection limit or is already connecting to this peer."
 		}
 		return &DownloadError{message, err}
 	}

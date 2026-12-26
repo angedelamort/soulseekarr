@@ -113,61 +113,62 @@ func (s *Service) ReplaceSource(id, fileID string, request ReplacementRequest) (
 	if err != nil {
 		return Job{}, err
 	}
+	return s.applySources(id, []string{fileID}, []Result{source}, request.Local)
+}
+
+type TrackMatch struct {
+	FileID   string `json:"file_id"`
+	ResultID string `json:"result_id"`
+}
+
+func (s *Service) ReplaceRelease(id, searchID string, matches []TrackMatch) (Job, error) {
+	if searchID == "" || len(matches) == 0 {
+		return Job{}, ErrInvalid
+	}
+	targets := make([]string, len(matches))
+	results := make([]string, len(matches))
+	seen := make(map[string]bool)
+	for i, match := range matches {
+		if match.FileID == "" || seen[match.FileID] {
+			return Job{}, ErrInvalid
+		}
+		seen[match.FileID] = true
+		targets[i], results[i] = match.FileID, match.ResultID
+	}
+	sources, err := s.resolve(QueueRequest{SearchID: searchID, ResultIDs: results})
+	if err != nil {
+		return Job{}, err
+	}
+	if len(sources) != len(matches) {
+		return Job{}, ErrInvalid
+	}
+	for _, source := range sources {
+		if source.Peer != sources[0].Peer || source.Folder != sources[0].Folder {
+			return Job{}, fmt.Errorf("%w: select one release folder", ErrInvalid)
+		}
+	}
+	return s.applySources(id, targets, sources, nil)
+}
+
+func (s *Service) applySources(id string, targets []string, sources []Result, local *LocalSource) (Job, error) {
 	s.transferMu.Lock()
 	defer s.transferMu.Unlock()
 	j := s.jobs[id]
 	if j == nil {
 		return Job{}, ErrMissing
 	}
-	index := jobFileIndex(j, fileID)
-	if index < 0 {
-		return Job{}, ErrMissing
-	}
-	f := j.Files[index]
-	if f.SourceID == source.ID && f.Size == source.Size && (request.Local == nil || f.LocalSource != nil && f.LocalSource.Modified != nil && request.Local.Modified.Equal(*f.LocalSource.Modified)) {
-		return cloneJob(j), nil
-	}
-	if f.Status == "completed" || s.running[id] != nil || (j.Status != "failed" && j.Status != "retry_wait" && j.Status != "paused" && j.Status != "queued") {
-		return Job{}, fmt.Errorf("%w: pause the transfer before replacing an unfinished file", ErrConflict)
-	}
-	if f.SourceID == "" && f.ID == source.ID {
-		return Job{}, fmt.Errorf("%w: this file already uses the selected source", ErrConflict)
-	}
-	if err := compatibleReplacement(f, source); err != nil {
-		return Job{}, err
-	}
-	for _, old := range s.jobs {
-		if old.Destination != j.Destination || old.Status == "canceled" || old.Status == "completed" || old.ID != j.ID && request.Local != nil {
-			continue
-		}
-		for i, other := range old.Files {
-			if old.ID == j.ID && i == index {
-				continue
-			}
-			if other.SourceID == source.ID || other.ID == source.ID {
-				return Job{}, fmt.Errorf("%w: this source already belongs to another file", ErrConflict)
-			}
-		}
-	}
-	root, err := os.OpenRoot(j.DownloadRoot)
-	if err != nil {
-		return Job{}, errStorage
-	}
-	defer root.Close()
-	if _, err := root.Lstat(filepath.Join(j.Directory, f.Local)); err == nil {
-		return Job{}, fmt.Errorf("%w: the destination file already exists. Retry the original file to finalize it", ErrConflict)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Job{}, errStorage
-	}
 	v := cloneJob(j)
-	replacement := &v.Files[index]
-	replacement.Result = source
-	replacement.ID, replacement.Name = f.ID, f.Name
-	replacement.QueuedSource = QueuedSource{}
-	replacement.SourceID, replacement.LocalSource = source.ID, request.Local
-	replacement.StagingVersion++
-	replacement.Bytes = 0
-	prepareFileRetry(&v, index)
+	changed := false
+	for i, target := range targets {
+		applied, err := s.stageSource(&v, target, sources[i], local)
+		if err != nil {
+			return Job{}, err
+		}
+		changed = changed || applied
+	}
+	if !changed {
+		return v, nil
+	}
 	if err := s.save(&v); err != nil {
 		return Job{}, err
 	}
@@ -175,6 +176,61 @@ func (s *Service) ReplaceSource(id, fileID string, request ReplacementRequest) (
 	s.Events.Publish("transfer.updated", id, nil)
 	s.signal()
 	return cloneJob(j), nil
+}
+
+func (s *Service) stageSource(v *Job, fileID string, source Result, local *LocalSource) (bool, error) {
+	index := jobFileIndex(v, fileID)
+	if index < 0 {
+		return false, ErrMissing
+	}
+	f := v.Files[index]
+	if f.SourceID == source.ID && f.Size == source.Size && (local == nil || f.LocalSource != nil && f.LocalSource.Modified != nil && local.Modified.Equal(*f.LocalSource.Modified)) {
+		return false, nil
+	}
+	if f.Status == "completed" || s.running[v.ID] != nil || (v.Status != "failed" && v.Status != "retry_wait" && v.Status != "paused" && v.Status != "queued") {
+		return false, fmt.Errorf("%w: pause the transfer before replacing an unfinished file", ErrConflict)
+	}
+	if f.SourceID == "" && f.ID == source.ID {
+		return false, fmt.Errorf("%w: this file already uses the selected source", ErrConflict)
+	}
+	if err := compatibleReplacement(f, source); err != nil {
+		return false, err
+	}
+	for _, old := range s.jobs {
+		if old.ID == v.ID {
+			old = v
+		}
+		if old.Destination != v.Destination || old.Status == "canceled" || old.Status == "completed" || old.ID != v.ID && local != nil {
+			continue
+		}
+		for i, other := range old.Files {
+			if old.ID == v.ID && i == index {
+				continue
+			}
+			if other.SourceID == source.ID || other.ID == source.ID {
+				return false, fmt.Errorf("%w: this source already belongs to another file", ErrConflict)
+			}
+		}
+	}
+	root, err := os.OpenRoot(v.DownloadRoot)
+	if err != nil {
+		return false, errStorage
+	}
+	defer root.Close()
+	if _, err := root.Lstat(filepath.Join(v.Directory, f.Local)); err == nil {
+		return false, fmt.Errorf("%w: the destination file already exists. Retry the original file to finalize it", ErrConflict)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, errStorage
+	}
+	replacement := &v.Files[index]
+	replacement.Result = source
+	replacement.ID, replacement.Name = f.ID, f.Name
+	replacement.QueuedSource = QueuedSource{}
+	replacement.SourceID, replacement.LocalSource = source.ID, local
+	replacement.StagingVersion++
+	replacement.Bytes = 0
+	prepareFileRetry(v, index)
+	return true, nil
 }
 
 func (s *Service) downloadedSource(ref LocalSource) (Job, JobFile, error) {
