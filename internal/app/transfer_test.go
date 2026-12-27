@@ -25,6 +25,7 @@ type restartFixture struct {
 type priorityFixture struct {
 	restartFixture
 	allowSecond atomic.Bool
+	waitSecond  atomic.Bool
 	requests    chan string
 }
 
@@ -37,14 +38,43 @@ func (n *priorityFixture) Search(token uint32, _ string) error {
 	return nil
 }
 
-func (n *priorityFixture) Download(_ context.Context, _ string, f engine.File, offset int64, w io.Writer, progress func(string)) error {
+func (n *priorityFixture) Download(ctx context.Context, _ string, f engine.File, offset int64, w io.Writer, progress func(string)) error {
 	n.requests <- f.Path
+	if f.Path == "fixture\\album\\02.flac" && n.waitSecond.Load() {
+		progress("remote_queued:3")
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if f.Path == "fixture\\album\\02.flac" && !n.allowSecond.Load() {
 		return engine.ErrDenied
 	}
 	progress("transferring")
 	_, err := w.Write(n.media[offset:])
 	return err
+}
+
+func TestDoNotDownloadWhileWaitingOnPeer(t *testing.T) {
+	s, fixture, _, job, ids := failedAlbum(t, 3)
+	fixture.waitSecond.Store(true)
+	if _, err := s.RetryFile(job.ID, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	untilJob(t, s, job.ID, "remote_queued")
+	if _, err := s.SetDoNotDownload(job.ID, ids[1], true); err != nil {
+		t.Fatal(err)
+	}
+	done := untilJob(t, s, job.ID, "completed")
+	if done.Files[1].Status != "ignored" || done.Files[2].Status != "completed" || done.QueuePosition != nil {
+		t.Fatalf("%+v", done)
+	}
+	fixture.waitSecond.Store(false)
+	fixture.allowSecond.Store(true)
+	if _, err := s.SetDoNotDownload(job.ID, ids[1], false); err != nil {
+		t.Fatal(err)
+	}
+	if untilJob(t, s, job.ID, "completed").Files[1].Status != "completed" {
+		t.Fatal("restored file did not download")
+	}
 }
 
 func TestDoNotDownloadLastFailedFile(t *testing.T) {

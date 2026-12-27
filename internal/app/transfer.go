@@ -501,13 +501,17 @@ func (s *Service) SetDoNotDownload(id, fileID string, skip bool) (Job, error) {
 		if f.ID != fileID {
 			continue
 		}
-		if v.Archived || v.Status == "canceled" || f.Status == "completed" || active(f.Status) {
+		if v.Archived || v.Status == "canceled" || f.Status == "completed" || f.Status == "verifying" {
 			return Job{}, ErrConflict
 		}
 		if skip == (f.Status == "ignored") {
 			return v, nil
 		}
 		previous := f.Status
+		stopDownload := skip && active(previous)
+		if stopDownload {
+			v.Status = "queued"
+		}
 		if skip {
 			f.Status = "ignored"
 			if v.PriorityFile == fileID {
@@ -541,6 +545,9 @@ func (s *Service) SetDoNotDownload(id, fileID string, skip bool) (Job, error) {
 			return Job{}, err
 		}
 		*j = v
+		if cancel := s.running[id]; stopDownload && cancel != nil {
+			cancel()
+		}
 		s.Events.Publish(event, id, nil)
 		s.signal()
 		return cloneJob(j), nil
@@ -895,6 +902,10 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 		}
 		s.updateJob(id, func(j *Job) bool {
 			f := &j.Files[index]
+			// A priority change already saved the new state before canceling this attempt.
+			if ctx.Err() != nil && !active(f.Status) {
+				return false
+			}
 			f.Rate = 0
 			j.QueuePosition = nil
 			if ctx.Err() != nil {

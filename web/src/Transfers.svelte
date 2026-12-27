@@ -447,7 +447,7 @@
             </div>
             <div class="transfer-content-scroll">
               <table class="transfer-content-table" aria-label="Transfer content">
-                <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Down speed</th><th scope="col" class="content-actions">Actions</th></tr></thead>
+                <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-priority">Download priority</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Down speed</th><th scope="col" class="content-actions">Actions</th></tr></thead>
                 <tbody>
                   {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed' && f.status !== 'ignored')) as f (f.id)}
                     {@const nextAction = fileAction(j.status, f.status)}
@@ -463,20 +463,25 @@
                         {:else}
                           <span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>
                         {/if}
-                        {#if !j.archived && j.status !== 'canceled' && ['queued', 'paused', 'failed', 'retry_wait', 'ignored'].includes(f.status)}
-                          <label class="skip-file">
-                            <input type="checkbox" checked={f.status === 'ignored'} disabled={pending.includes(j.id) || (fileCount === 0 && j.files.length - ignored === 1 && f.status !== 'ignored')}
-                              aria-label={'Do not download ' + f.name} onchange={(event) => {
-                                event.currentTarget.checked = f.status === 'ignored'
-                                void action(j, 'do-not-download', f)
-                              }} />
-                            Do not download
-                          </label>
-                        {/if}
                         {#if f.error && (!f.source_id || collapsedTracks.includes(f.id))}<small class="file-error">{f.error}</small>{/if}
                       </td>
                       <td class="content-size numeric">{bytes(f.size)}</td>
                       <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Progress for ' + f.name)}</td>
+                      <td class="content-priority">
+                        {#if !j.archived && j.status !== 'canceled' && !['completed', 'verifying'].includes(f.status)}
+                          {@const lastFile = fileCount === 0 && j.files.length - ignored === 1 && f.status !== 'ignored'}
+                          <select aria-label={'Download priority for ' + f.name} disabled={pending.includes(j.id)}
+                            onchange={event => {
+                              event.currentTarget.value = f.status === 'ignored' ? 'skip' : 'normal'
+                              void action(j, 'do-not-download', f)
+                            }}>
+                            <option value="normal" selected={f.status !== 'ignored'}>Normal</option>
+                            <option value="skip" selected={f.status === 'ignored'} disabled={lastFile}>Do not download</option>
+                          </select>
+                        {:else}
+                          {f.status === 'ignored' ? 'Do not download' : 'Normal'}
+                        {/if}
+                      </td>
                       <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if j.priority_file === f.id && f.status === 'queued'}<small>Next file</small>{/if}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
                       <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
                       <td class="content-actions"><div class="job-actions">
@@ -497,6 +502,7 @@
                         </td>
                         <td class="content-size numeric">{bytes(f.size)}</td>
                         <td class="content-progress">{@render progressBar(f.downloaded_bytes, f.size, f.status, 'Source progress for ' + f.peer + ' · ' + f.name)}</td>
+                        <td class="content-priority"></td>
                         <td class="content-state">
                           {@render statusBadge(f.status, f.local_source && f.status === 'transferring' ? 'Copying' : states[f.status] || title(f.status))}
                           {#if f.status === 'remote_queued' && j.status === 'remote_queued' && j.queue_position}<small>Position {j.queue_position}</small>{/if}
@@ -515,6 +521,7 @@
                           </td>
                           <td class="content-size numeric">{source.size ? bytes(source.size) : '—'}</td>
                           <td class="content-progress">{#if source.size}{@render progressBar(source.downloaded_bytes, source.size, source.status, 'Last progress for ' + source.peer + ' · ' + f.name)}{:else}—{/if}</td>
+                          <td class="content-priority"></td>
                           <td class="content-state">
                             {#if source.status === 'failed'}{@render statusBadge('failed', 'Failed')}
                             {:else if source.status === 'unknown'}History unavailable
