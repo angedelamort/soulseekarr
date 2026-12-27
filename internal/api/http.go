@@ -105,6 +105,20 @@ func New(a *app.Service, version string, frontend http.Handler) (http.Handler, e
 		v, err := s.app.RetryFile(r.PathValue("id"), r.PathValue("file"))
 		respond(w, r, 200, v, err)
 	})
+	op("POST /api/v1/transfers/{id}/files/{file}/do-not-download", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Skip *bool `json:"do_not_download"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		if in.Skip == nil {
+			fail(w, r, app.ErrInvalid)
+			return
+		}
+		v, err := s.app.SetDoNotDownload(r.PathValue("id"), r.PathValue("file"), *in.Skip)
+		respond(w, r, 200, v, err)
+	})
 	op("POST /api/v1/transfers/{id}/replace-release", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			SearchID string           `json:"search_id"`

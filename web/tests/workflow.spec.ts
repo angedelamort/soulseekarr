@@ -27,7 +27,13 @@ test('shows individual track sources, browses the peer, and completes a download
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: 'Select Meridian', exact: true })).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Browse needlecraft', exact: true }).click()
+  if (!test.info().project.use.isMobile) {
+    expect(await page.locator('body').evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(false)
+    await page.getByRole('button', { name: 'Browse needlecraft', exact: true }).click({ button: 'right' })
+    await page.locator('.context-menu').getByRole('button', { name: 'Browse needlecraft' }).click()
+  } else {
+    await page.getByRole('button', { name: 'Browse needlecraft', exact: true }).click()
+  }
   const browse = page.getByRole('region', { name: 'Shares from needlecraft' })
   await expect(browse.getByRole('status')).toHaveText('Waiting for the peer’s share list…')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
@@ -48,7 +54,7 @@ test('shows individual track sources, browses the peer, and completes a download
   const jobLink = page.locator('.job-row').getByRole('link', { name: '02. Meridian.flac', exact: false }).first()
   const href = await jobLink.getAttribute('href')
   await jobLink.click({ button: 'right' })
-  const menu = page.locator('.lidarr-menu')
+  const menu = page.locator('.transfer-page .context-menu')
   await expect(menu.getByRole('button', { name: 'Send to Lidarr' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()

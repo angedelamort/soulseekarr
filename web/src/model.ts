@@ -138,10 +138,10 @@ export function bytes(n: number): string {
 export const title = (s: string) => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
 export const states: Record<string, string> = {
   negotiating: 'Connecting to peer', remote_queued: 'Waiting on peer', file_connecting: 'Opening file connection', transferring: 'Downloading', verifying: 'Finalizing',
-  retry_wait: 'Waiting to retry', failed: 'Failed', completed: 'Complete', paused: 'Paused', queued: 'Queued', canceled: 'Canceled',
+  retry_wait: 'Waiting to retry', ignored: 'Excluded', failed: 'Failed', completed: 'Complete', paused: 'Paused', queued: 'Queued', canceled: 'Canceled',
 }
-export function total(j: Job) { return j.files.reduce((n, f) => n + f.size, 0) }
-export function done(j: Job) { return j.files.reduce((n, f) => n + f.downloaded_bytes, 0) }
+export function total(j: Job) { return j.files.reduce((n, f) => f.status === 'ignored' ? n : n + f.size, 0) }
+export function done(j: Job) { return j.files.reduce((n, f) => f.status === 'ignored' ? n : n + f.downloaded_bytes, 0) }
 export function jobGroup(j: Job): TransferGroup {
   if (['negotiating', 'file_connecting', 'transferring', 'verifying'].includes(j.status)) return 'active'
   if (j.status === 'remote_queued' && j.files.some(f => f.status === 'completed')) return 'active'
@@ -158,7 +158,7 @@ export function jobAction(j: Job): [string, string] | undefined {
   if (j.status === 'failed') return ['retry', 'Retry']
 }
 export function fileAction(jobStatus?: string, fileStatus?: string) {
-  if (!jobStatus || !fileStatus || fileStatus === 'completed' || !['queued', 'paused', 'failed', 'retry_wait'].includes(jobStatus)) return
+  if (!jobStatus || !fileStatus || fileStatus === 'completed' || fileStatus === 'ignored' || !['queued', 'paused', 'failed', 'retry_wait'].includes(jobStatus)) return
   if (fileStatus === 'failed' || fileStatus === 'retry_wait') return 'Retry file'
   return 'Download next'
 }

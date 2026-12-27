@@ -389,6 +389,9 @@ func (s *Service) QueuedSources(peer string) map[string]QueuedSource {
 			continue
 		}
 		for _, f := range j.Files {
+			if f.Status == "ignored" {
+				continue
+			}
 			ids := make([]string, 0, 2)
 			if peer == "" || peer == j.Peer {
 				ids = append(ids, f.ID)
@@ -481,6 +484,70 @@ func (s *Service) Action(id, action string) (Job, error) {
 
 // RetryFile prioritizes an incomplete file in its existing transfer, keeping
 // the destination and the on-disk partial-file indexes intact.
+func (f JobFile) finished() bool {
+	return f.Status == "completed" || f.Status == "ignored"
+}
+
+func (s *Service) SetDoNotDownload(id, fileID string, skip bool) (Job, error) {
+	s.transferMu.Lock()
+	defer s.transferMu.Unlock()
+	j := s.jobs[id]
+	if j == nil {
+		return Job{}, ErrMissing
+	}
+	v := cloneJob(j)
+	for i := range v.Files {
+		f := &v.Files[i]
+		if f.ID != fileID {
+			continue
+		}
+		if v.Archived || v.Status == "canceled" || f.Status == "completed" || active(f.Status) {
+			return Job{}, ErrConflict
+		}
+		if skip == (f.Status == "ignored") {
+			return v, nil
+		}
+		previous := f.Status
+		if skip {
+			f.Status = "ignored"
+			if v.PriorityFile == fileID {
+				v.PriorityFile = ""
+			}
+		} else {
+			f.Status = "queued"
+			f.Attempts = 0
+			if v.Status == "paused" {
+				f.Status = "paused"
+			}
+		}
+		f.Error, f.Rate = "", 0
+		v.Updated = time.Now().UTC()
+		event := "transfer.updated"
+		if nextFileIndex(&v) < 0 {
+			finishJob(&v)
+			if v.Status == "completed" {
+				if !slices.ContainsFunc(v.Files, func(file JobFile) bool { return file.Status == "completed" }) {
+					return Job{}, ErrConflict
+				}
+				event = "transfer.completed"
+			}
+		} else if v.Status == "completed" || previous == "retry_wait" || (previous == "failed" && v.Status == "failed") {
+			v.Status = "queued"
+		}
+		if v.Status == "queued" || v.Status == "completed" {
+			v.Error, v.NextRetry, v.QueuePosition = "", nil, nil
+		}
+		if err := s.save(&v); err != nil {
+			return Job{}, err
+		}
+		*j = v
+		s.Events.Publish(event, id, nil)
+		s.signal()
+		return cloneJob(j), nil
+	}
+	return Job{}, ErrMissing
+}
+
 func (s *Service) RetryFile(id, fileID string) (Job, error) {
 	s.transferMu.Lock()
 	defer s.transferMu.Unlock()
@@ -498,7 +565,7 @@ func (s *Service) RetryFile(id, fileID string) (Job, error) {
 	if index < 0 {
 		return Job{}, ErrMissing
 	}
-	if j.Files[index].Status == "completed" || s.running[id] != nil || (j.Status != "failed" && j.Status != "retry_wait" && j.Status != "paused" && j.Status != "queued") {
+	if j.Files[index].finished() || s.running[id] != nil || (j.Status != "failed" && j.Status != "retry_wait" && j.Status != "paused" && j.Status != "queued") {
 		return Job{}, ErrConflict
 	}
 	v := cloneJob(j)
@@ -517,7 +584,7 @@ func prepareFileRetry(j *Job, index int) {
 	j.QueuePosition, j.NextRetry, j.Error = nil, nil, ""
 	for i := range j.Files {
 		f := &j.Files[i]
-		if f.Status != "completed" && f.Status != "failed" {
+		if !f.finished() && f.Status != "failed" {
 			f.Status, f.Rate = "queued", 0
 		}
 	}
@@ -559,7 +626,7 @@ func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job,
 		v.Status = "queued"
 		v.PriorityFile = ""
 		for i := range v.Files {
-			if v.Files[i].Status != "completed" {
+			if !v.Files[i].finished() {
 				v.Files[i].Attempts = 0
 				v.Files[i].Error = ""
 			}
@@ -568,7 +635,7 @@ func (s *Service) actionLocked(j *Job, action string, hideFromLidarr bool) (Job,
 		return Job{}, ErrInvalid
 	}
 	for i := range v.Files {
-		if v.Files[i].Status != "completed" {
+		if !v.Files[i].finished() {
 			v.Files[i].Status = v.Status
 			v.Files[i].Rate = 0
 		}
@@ -699,7 +766,7 @@ func (s *Service) updateJob(id string, fn func(*Job) bool) bool {
 func nextFileIndex(j *Job) int {
 	next := -1
 	for i, f := range j.Files {
-		if f.Status == "completed" || f.Status == "failed" {
+		if f.finished() || f.Status == "failed" {
 			continue
 		}
 		if f.ID == j.PriorityFile {
@@ -763,6 +830,10 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 				if ctx.Err() != nil || j.Status == "completed" || j.Status == "failed" || j.Status == "paused" || j.Status == "canceled" {
 					return false
 				}
+				if nextFileIndex(j) >= 0 {
+					j.Status = "queued"
+					return true
+				}
 				finishJob(j)
 				return true
 			})
@@ -772,7 +843,7 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 			// Yield to the scheduler when another file uses a different peer so
 			// its concurrency limit is respected as well.
 			s.updateJob(id, func(j *Job) bool {
-				if ctx.Err() != nil || j.Status == "paused" || j.Status == "canceled" {
+				if ctx.Err() != nil || j.Status == "paused" || j.Status == "canceled" || j.Status == "completed" {
 					return false
 				}
 				j.Status = "queued"
@@ -782,6 +853,12 @@ func (s *Service) runJob(ctx context.Context, id, reservedPeer string) {
 		}
 		if !s.updateJob(id, func(j *Job) bool {
 			if ctx.Err() != nil || j.Status == "paused" || j.Status == "canceled" {
+				return false
+			}
+			if j.Files[index].finished() {
+				if j.Status == "negotiating" {
+					j.Status = "queued"
+				}
 				return false
 			}
 			j.Status, j.Files[index].Status = "negotiating", "negotiating"

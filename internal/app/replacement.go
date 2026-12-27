@@ -187,7 +187,7 @@ func (s *Service) stageSource(v *Job, fileID string, source Result, local *Local
 	if f.SourceID == source.ID && f.Size == source.Size && (local == nil || f.LocalSource != nil && f.LocalSource.Modified != nil && local.Modified.Equal(*f.LocalSource.Modified)) {
 		return false, nil
 	}
-	if f.Status == "completed" || s.running[v.ID] != nil || (v.Status != "failed" && v.Status != "retry_wait" && v.Status != "paused" && v.Status != "queued") {
+	if f.finished() || s.running[v.ID] != nil || (v.Status != "failed" && v.Status != "retry_wait" && v.Status != "paused" && v.Status != "queued") {
 		return false, fmt.Errorf("%w: pause the transfer before replacing an unfinished file", ErrConflict)
 	}
 	if f.SourceID == "" && f.ID == source.ID {
@@ -393,7 +393,7 @@ func (s *Service) LocalMatches(id, fileID string, request LocalMatchRequest) ([]
 	}
 	for _, j := range s.Jobs() {
 		for _, f := range j.Files {
-			if f.Status == "completed" {
+			if f.finished() {
 				add(LocalSource{Kind: "download", JobID: j.ID, FileID: f.ID}, downloadedResult(j, f), j.Title)
 			}
 		}

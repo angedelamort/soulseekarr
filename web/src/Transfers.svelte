@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import ContextMenu from './ContextMenu.svelte'
   import Icon from './Icon.svelte'
   import MatchSource from './MatchSource.svelte'
-  import { api, bytes, title, states, total, done, jobGroup, jobAction, jobDisplayStatus, jobStatusLabel, playableFormat, fileAction, retryFile } from './model'
+  import { api, bytes, title, states, total, done, jobGroup, jobAction, jobDisplayStatus, jobStatusLabel, playableFormat, fileAction } from './model'
   import type { BrowseTarget, Job, JobFile, SourceAttempt, PlayerTrack, TransferGroup, Upload } from './model'
 
   let { selectedJob, revision, online, showError, notify, find, select, onPlay, onBrowse }: {
@@ -62,7 +63,7 @@
     ? uploads.map(u => ({ id: u.id, name: uploadName(u), peer: u.peer, size: u.size, transferred: u.uploaded_bytes, speed: u.bytes_per_second,
         status: u.status, label: uploadStatus(u), files: `${u.uploaded_bytes === u.size && u.status === 'verifying' ? 1 : 0}/1`, date: u.created_at }))
     : jobs.filter(j => matches(j, tab)).map(j => ({ id: j.id, name: j.title, peer: peerLabel(j), size: total(j), transferred: done(j), speed: rate(j),
-        status: jobDisplayStatus(j), label: jobStatusLabel(j), files: `${completedFiles(j)}/${j.files.length}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
+        status: jobDisplayStatus(j), label: jobStatusLabel(j), files: `${completedFiles(j)}/${j.files.length - ignoredFiles(j)}`, date: tab === 'history' ? j.updated_at : j.created_at, job: j })))
   let request = 0
   let applied = 0
 
@@ -83,7 +84,7 @@
     return peers.length + (peers.length === 1 ? ' peer' : ' peers') + (local ? ' + local' : '')
   }
   function currentFile(j: Job) {
-    return j.files.find(f => ['negotiating', 'remote_queued', 'file_connecting', 'transferring', 'verifying'].includes(f.status)) || j.files.find(f => f.id === j.priority_file) || j.files.find(f => f.status !== 'completed') || j.files[0]
+    return j.files.find(f => ['negotiating', 'remote_queued', 'file_connecting', 'transferring', 'verifying'].includes(f.status)) || j.files.find(f => f.id === j.priority_file) || j.files.find(f => f.status !== 'completed' && f.status !== 'ignored') || j.files[0]
   }
   function remoteFolders(j: Job) {
     return [...new Map(j.files.filter(f => !f.local_source).map(f => [f.peer + '\0' + f.folder, {peer: f.peer || j.peer, folder: f.folder}])).values()]
@@ -94,6 +95,7 @@
   function canCancel(j: Job) {
     return !['completed', 'canceled', 'verifying'].includes(j.status)
   }
+  function ignoredFiles(j: Job) { return j.files.filter(f => f.status === 'ignored').length }
   function completedFiles(j: Job) { return j.files.filter(f => f.status === 'completed').length }
   function rate(j: Job) { return j.files.reduce((sum, f) => sum + f.bytes_per_second, 0) }
   function percent(downloaded: number, size: number, completed: boolean) {
@@ -211,29 +213,26 @@
     finally { if (current === request) loading = false }
   }
 
-  let lidarrMenu: HTMLDivElement
-  let menuJob = $state<Job>()
-  function openLidarrMenu(event: MouseEvent, job?: Job) {
-    if (job?.status !== 'completed' || job.lidarr) return
-    event.preventDefault()
-    menuJob = job
-    lidarrMenu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 170)) + 'px'
-    lidarrMenu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - 52)) + 'px'
-    lidarrMenu.showPopover()
-  }
+  let menu: ContextMenu
+  let menuID = $state('')
+  let menuRow = $derived(visible.find(row => row.id === menuID))
+
   async function action(j: Job, which: string, file?: JobFile) {
     if (pending.includes(j.id)) return
     if (which === 'discard-partials' && !window.confirm('Discard the incomplete files for this canceled transfer?')) return
     pending = [...pending, j.id]
     const group = tab
     try {
-      const updated = file ? await retryFile(j.id, file.id) : await api<Job>('/transfers/' + j.id + '/' + which, 'POST')
+      const path = file ? '/files/' + encodeURIComponent(file.id) + '/' + which : '/' + which
+      const body = which === 'do-not-download' ? { do_not_download: file?.status !== 'ignored' } : undefined
+      const updated = await api<Job>('/transfers/' + encodeURIComponent(j.id) + path, 'POST', body)
       applied = ++request
       jobs = jobs.map(job => job.id === updated.id ? updated : job)
       if (j.id === selectedJob || (tab === group && tab !== 'all' && !selectedJob)) {
         if (!matches(updated, tab)) { tab = jobGroup(updated); pages = 1 }
       }
       if (which === 'send-to-lidarr') notify('Available to Lidarr on its next refresh')
+      else if (body) notify(body.do_not_download ? 'File excluded' : 'File added back')
       else notify(file ? 'Selected file queued next' : states[updated.status] || updated.status)
       void load()
     } catch (e) { showError(e) }
@@ -276,12 +275,23 @@
 {/snippet}
 
 <div class="transfer-page">
-  <div class="popover lidarr-menu" popover="auto" bind:this={lidarrMenu}>
-    {#if menuJob}
-      {@const target = menuJob}
-      <button disabled={pending.includes(target.id)} onclick={() => { lidarrMenu.hidePopover(); void action(target, 'send-to-lidarr') }}>Send to Lidarr</button>
+  <ContextMenu bind:this={menu}>
+    {#if menuRow}
+      {@const row = menuRow}
+      <button onclick={() => select(row.id)}>View details</button>
+      {#if row.job}
+        {@const job = row.job}
+        {@const next = jobAction(job)}
+        {#if job.status === 'completed' && !job.lidarr}
+          <button disabled={pending.includes(job.id)} onclick={() => action(job, 'send-to-lidarr')}>Send to Lidarr</button>
+        {/if}
+        {#if next}
+          <button disabled={pending.includes(job.id)} onclick={() => action(job, next[0])}>{next[1]}</button>
+        {/if}
+      {/if}
+      <button onclick={() => find(row.name)}>Search for name</button>
     {/if}
-  </div>
+  </ContextMenu>
   <div class="toolbar transfer-tabs">
     <div class="transfer-filters">
       <div class="segments" aria-label="Transfer state">
@@ -303,7 +313,11 @@
             {#each visible as row (row.id)}
               <!-- The name link provides keyboard access to the same selection as clicking the row. -->
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-              <tr class="job-row" class:selected-row={row.id === selectedJob} oncontextmenu={event => openLidarrMenu(event, row.job)} onclick={event => { if (!(event.target instanceof Element) || !event.target.closest('button, a')) select(row.id) }}>
+              <tr class="job-row" class:selected-row={row.id === selectedJob} oncontextmenu={event => {
+                if (!event.defaultPrevented) return
+                menuID = row.id
+                void menu.open(event)
+              }} onclick={event => { if (!(event.target instanceof Element) || !event.target.closest('button, a')) select(row.id) }}>
                 <td class="transfer-name"><a href={'#transfers/' + row.id} class="name-cell" title={row.name} aria-current={row.id === selectedJob ? 'true' : undefined}><strong>{row.name}</strong><span class="transfer-mobile-meta">{row.peer} · {bytes(row.size)} · {row.files} files{row.speed ? ' · ' + bytes(row.speed) + '/s' : ''}</span></a></td>
                 <td class="transfer-size numeric">{bytes(row.size)}</td>
                 <td class="transfer-progress-col">{@render progressBar(row.transferred, row.size, row.status, 'Progress for ' + row.name)}</td>
@@ -367,6 +381,7 @@
         {#if focused}
         {@const j = focused}
         {@const fileCount = completedFiles(j)}
+        {@const ignored = ignoredFiles(j)}
         {@const speed = rate(j)}
         {@const sourceFile = currentFile(j)}
         {#if detailTab === 'General'}
@@ -415,9 +430,9 @@
         {:else}
           <div class="transfer-content transfer-detail-body">
             <div class="transfer-content-toolbar row spread wrap">
-              <span>{fileCount} of {j.files.length} files complete · {j.files.length - fileCount} remaining</span>
+              <span>{fileCount} of {j.files.length} files complete · {#if ignored}{ignored} excluded &middot; {/if}{j.files.length - fileCount - ignored} remaining</span>
               {#if j.files.length > 1 && !['completed', 'canceled', 'verifying'].includes(j.status)}
-                {@const missing = j.files.find(f => f.status !== 'completed')}
+                {@const missing = j.files.find(f => f.status !== 'completed' && f.status !== 'ignored')}
                 {#if missing}
                   <button class="release-action" disabled={!online} onclick={() => matching = { job: j.id, file: missing.id, release: true }}>
                     <Icon name="Search" size={15} />Match another release
@@ -434,7 +449,7 @@
               <table class="transfer-content-table" aria-label="Transfer content">
                 <thead><tr><th scope="col" class="content-name">Name</th><th scope="col" class="content-size">Size</th><th scope="col" class="content-progress">Progress</th><th scope="col" class="content-state">Status</th><th scope="col" class="content-rate">Down speed</th><th scope="col" class="content-actions">Actions</th></tr></thead>
                 <tbody>
-                  {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed')) as f (f.id)}
+                  {#each j.files.filter(f => fileFilter === 'all' || (fileFilter === 'completed' ? f.status === 'completed' : f.status !== 'completed' && f.status !== 'ignored')) as f (f.id)}
                     {@const nextAction = fileAction(j.status, f.status)}
                     <tr class="content-file" class:downloaded={f.status === 'completed'}>
                       <td class="content-name">
@@ -448,6 +463,16 @@
                         {:else}
                           <span class="content-file-name" title={f.path}><Icon name={f.status === 'completed' ? 'check' : 'file'} size={15} /><strong>{f.name}</strong></span>
                         {/if}
+                        {#if !j.archived && j.status !== 'canceled' && ['queued', 'paused', 'failed', 'retry_wait', 'ignored'].includes(f.status)}
+                          <label class="skip-file">
+                            <input type="checkbox" checked={f.status === 'ignored'} disabled={pending.includes(j.id) || (fileCount === 0 && j.files.length - ignored === 1 && f.status !== 'ignored')}
+                              aria-label={'Do not download ' + f.name} onchange={(event) => {
+                                event.currentTarget.checked = f.status === 'ignored'
+                                void action(j, 'do-not-download', f)
+                              }} />
+                            Do not download
+                          </label>
+                        {/if}
                         {#if f.error && (!f.source_id || collapsedTracks.includes(f.id))}<small class="file-error">{f.error}</small>{/if}
                       </td>
                       <td class="content-size numeric">{bytes(f.size)}</td>
@@ -455,8 +480,8 @@
                       <td class="content-state">{@render statusBadge(f.status, states[f.status] || title(f.status))}{#if j.priority_file === f.id && f.status === 'queued'}<small>Next file</small>{/if}{#if f.attempts > 1}<small>{f.attempts} attempts</small>{/if}</td>
                       <td class="content-rate numeric">{f.bytes_per_second ? bytes(f.bytes_per_second) + '/s' : '—'}</td>
                       <td class="content-actions"><div class="job-actions">
-                        {#if nextAction}<button type="button" class="icon-button" disabled={pending.includes(j.id)} aria-label={nextAction + ' ' + f.name} title={nextAction + ' ' + f.name} onclick={() => action(j, 'retry-file', f)}><Icon name={nextAction === 'Retry file' ? 'refresh' : 'Transfers'} size={15} /></button>{/if}
-                        {#if f.status !== 'completed' && j.status !== 'canceled' && j.status !== 'completed'}<button class="text-button" aria-label={'Match another version of ' + f.name} onclick={() => matching = { job: j.id, file: f.id }}>Match another version</button>{/if}
+                        {#if nextAction}<button type="button" class="icon-button" disabled={pending.includes(j.id)} aria-label={nextAction + ' ' + f.name} title={nextAction + ' ' + f.name} onclick={() => action(j, 'retry', f)}><Icon name={nextAction === 'Retry file' ? 'refresh' : 'Transfers'} size={15} /></button>{/if}
+                        {#if f.status !== 'completed' && f.status !== 'ignored' && j.status !== 'canceled' && j.status !== 'completed'}<button class="text-button" aria-label={'Match another version of ' + f.name} onclick={() => matching = { job: j.id, file: f.id }}>Match another version</button>{/if}
                         {#if f.status === 'failed'}<button class="icon-button" aria-label="Find this file" title="Search normally" onclick={() => find(f.name.replace(/\.[^.]+$/, '').replace(/^\d+[ ._-]+/, ''))}><Icon name="Search" size={15} /></button>{/if}
                         {#if f.status === 'completed' && playableFormat(f.format)}<button type="button" class="icon-button" aria-label={'Play ' + f.name} title={'Play ' + f.name} onclick={() => play(j, f)}><Icon name="play" size={15} /></button>{/if}
                       </div></td>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
+  import ContextMenu from './ContextMenu.svelte'
   import Icon from './Icon.svelte'
   import { api, bytes, title, groups, availability, quality, RequestError, createTransferQueue } from './model'
   import type { Status, Result, Search, Page, Filters, Preset, BrowseTarget, View } from './model'
@@ -218,7 +219,26 @@
     try { await api('/presets/' + p.id, 'DELETE'); presets = presets.filter(x => x.id !== p.id) }
     catch (e) { showError(e) }
   }
+  let menu: ContextMenu
+  let context = $state.raw<RowModel>()
 </script>
+
+<ContextMenu bind:this={menu}>
+  {#if context}
+    {@const item = context}
+    {@const available = item.download.filter(file => !file.queued_job)}
+    {#if available.length}
+      <button disabled={busy || !destination} onclick={() => queue(available)}>Queue to {destination}</button>
+    {/if}
+    {#if item.select.some(file => !file.queued_job)}
+      <button onclick={() => pick(item.select)}>Toggle selection</button>
+    {/if}
+    {#if item.browsePeer}
+      <button onclick={() => onBrowse({ peer: item.browsePeer || '', folder: item.browseFolder })}>Browse {item.browsePeer}</button>
+    {/if}
+    <button onclick={() => { query = item.name; void start() }}>Search for name</button>
+  {/if}
+</ContextMenu>
 <form class="searchbar" onsubmit={(e) => { e.preventDefault(); void start() }}>
   <label class="searchfield"><Icon name="Search" size={19} /><input aria-label="Search Soulseek" placeholder={status?.session.state === 'demo' ? 'Try Night Atlas or Meridian' : 'Artist, album, track, or filename'} bind:value={query} minlength="2" maxlength="300" required /></label>
   <label class="searchfield search-peer"><input aria-label="Search username" placeholder="Username" bind:value={peer} maxlength="64" /></label>
@@ -276,7 +296,12 @@
   {@const picked = model.select.filter(file => selection.some(item => item.id === file.id)).length}
   {@const checked = model.select.length > 0 && picked === model.select.length}
   {@const ready = model.download.filter(file => !file.queued_job)}
-  <div class="result-grid result-row" class:source={model.depth > 0} class:track={model.depth > 1} class:selected-row={checked}>
+  <div class="result-grid result-row" class:source={model.depth > 0} class:track={model.depth > 1} class:selected-row={checked}
+    role="group" oncontextmenu={event => {
+      if (!event.defaultPrevented) return
+      context = model
+      void menu.open(event)
+    }}>
     <span class="row select-cell">
       {#if model.expand}<button class="disclose" class:open={model.open} aria-label={'Expand ' + model.name} aria-expanded={model.open} onclick={() => model.ontoggle?.()}><Icon name="chevron" size={14} /></button>{:else}<span class="disclose spacer"></span>{/if}
       {#if model.select.length}<input type="checkbox" checked={checked} use:setIndeterminate={picked > 0 && !checked} disabled={model.select.every(file => file.queued_job)} aria-label={'Select ' + (model.selectLabel || model.name)} onclick={() => pick(model.select)} />{/if}

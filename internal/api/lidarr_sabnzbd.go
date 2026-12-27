@@ -256,6 +256,9 @@ func (b *lidarrBridge) sabList(w http.ResponseWriter, mode string, params url.Va
 
 func sabJobSize(job app.Job) (size, remaining int64) {
 	for _, file := range job.Files {
+		if file.Status == "ignored" {
+			continue
+		}
 		size += file.Size
 		remaining += max(0, file.Size-file.Bytes)
 	}

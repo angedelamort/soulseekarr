@@ -208,7 +208,6 @@ label.destination { display: flex; align-items: center; gap: 8px; }
 .transfer-eta { width: 70px; }
 .transfer-date { width: 158px; }
 .transfer-actions-col { width: 174px; }
-.lidarr-menu { margin: 0; padding: 4px; box-shadow: 0 8px 24px #0006; }
 .job-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
 .job-actions button { min-height: 28px; border-radius: 5px; padding: 0 7px; font-size: .85rem; }
 .job-actions .icon-button { width: 28px; padding: 0; color: var(--amber); }
@@ -251,6 +250,8 @@ label.destination { display: flex; align-items: center; gap: 8px; }
 .transfer-content-toolbar .release-action { min-height: 30px; color: var(--amber); border-color: #715a35; background: #30291e; }
 .transfer-content-toolbar .release-action:hover { background: #403421; border-color: var(--amber); }
 .transfer-content-table { min-width: 780px; }
+.skip-file { display: flex; align-items: center; gap: 5px; width: fit-content; margin-top: 4px; font-size: .9em; color: var(--muted); cursor: pointer; }
+.skip-file input { margin: 0; }
 .transfer-content-table .content-size { width: 90px; }
 .transfer-content-table .content-progress { width: 150px; }
 .transfer-content-table .content-state { width: 140px; }

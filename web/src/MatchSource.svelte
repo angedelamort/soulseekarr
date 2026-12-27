@@ -73,7 +73,7 @@
     const id = ++request
     stopActiveSearch()
     selected = ''; candidates = []; nextCursor = ''; error = ''; searched = true; busy = true
-    activeFilters = release ? { extensions: [...new Set(job.files.filter(f => f.status !== 'completed').map(f => f.format))] } : filters()
+    activeFilters = release ? { extensions: [...new Set(job.files.filter(f => f.status !== 'completed' && f.status !== 'ignored').map(f => f.format))] } : filters()
     try {
       if (tab === 'local') {
         const matches = await api<LocalMatch[]>(fileSourcePath(job.id, file.id) + '/local-matches', 'POST', { query: query.trim(), filters: activeFilters })

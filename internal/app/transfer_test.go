@@ -47,7 +47,66 @@ func (n *priorityFixture) Download(_ context.Context, _ string, f engine.File, o
 	return err
 }
 
-func TestRetryFileDownloadsLaterTrackInExistingAlbum(t *testing.T) {
+func TestDoNotDownloadLastFailedFile(t *testing.T) {
+	s, fixture, _, job, _ := failedAlbum(t, 2)
+	done := ignoreFailed(t, s, job)
+	if done.Status != "completed" || done.Files[1].Status != "ignored" || done.Error != "" {
+		t.Fatalf("%+v", done)
+	}
+	fixture.allowSecond.Store(true)
+	updated, err := s.SetDoNotDownload(job.ID, job.Files[1].ID, false)
+	if err != nil || updated.Status != "queued" {
+		t.Fatalf("%+v %v", updated, err)
+	}
+	if untilJob(t, s, job.ID, "completed").Files[1].Status != "completed" {
+		t.Fatal("file was not restored")
+	}
+}
+
+func TestDoNotDownloadQueuedFileSurvivesRetry(t *testing.T) {
+	s, fixture, _, job, ids := failedAlbum(t, 3)
+	updated, err := s.SetDoNotDownload(job.ID, ids[2], true)
+	if err != nil || updated.Status != "failed" || updated.Files[2].Status != "ignored" {
+		t.Fatalf("%+v %v", updated, err)
+	}
+	fixture.allowSecond.Store(true)
+	if _, err := s.Action(job.ID, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	done := untilJob(t, s, job.ID, "completed")
+	if done.Files[2].Status != "ignored" || done.Files[2].Attempts != 0 {
+		t.Fatalf("%+v", done.Files)
+	}
+}
+
+func TestDoNotDownloadResumesQueue(t *testing.T) {
+	s, _, _, job, ids := failedAlbum(t, 3)
+	if _, err := s.SetDoNotDownload(job.ID, ids[0], true); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	ignoreFailed(t, s, job)
+	done := untilJob(t, s, job.ID, "completed")
+	if done.Files[0].Status != "completed" || done.Files[1].Status != "ignored" || done.Files[2].Status != "completed" || done.Error != "" {
+		t.Fatalf("%+v", done)
+	}
+}
+
+func ignoreFailed(t *testing.T, s *Service, job Job) Job {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		updated, err := s.SetDoNotDownload(job.ID, job.Files[1].ID, true)
+		if err == nil {
+			return updated
+		}
+		if !errors.Is(err, ErrConflict) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func failedAlbum(t *testing.T, count int) (*Service, *priorityFixture, config.Config, Job, []string) {
 	t.Setenv(config.AdminUsernameEnv, "")
 	t.Setenv(config.AdminPasswordEnv, "")
 	t.Setenv(config.PeerPortEnv, "")
@@ -65,7 +124,7 @@ func TestRetryFileDownloadsLaterTrackInExistingAlbum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { s.Close() })
 	fixture := &priorityFixture{restartFixture: restartFixture{reply: s.Hooks().Result, media: []byte("fixture track")}, requests: make(chan string, 10)}
 	s.Start(fixture)
 	search, err := s.NewSearch(SearchRequest{Query: "fixture album"})
@@ -77,18 +136,24 @@ func TestRetryFileDownloadsLaterTrackInExistingAlbum(t *testing.T) {
 		t.Fatalf("unexpected search results %+v: %v", p, err)
 	}
 	ids := []string{p.Items[0].ID, p.Items[1].ID, p.Items[2].ID}
-	job, err := s.Queue(QueueRequest{SearchID: search.ID, ResultIDs: ids, Destination: "music"}, "")
+	job, err := s.Queue(QueueRequest{SearchID: search.ID, ResultIDs: ids[:count], Destination: "music"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	failed := untilJob(t, s, job.ID, "failed")
-	if failed.Files[0].Status != "completed" || failed.Files[1].Status != "failed" || failed.Files[2].Status != "queued" {
+	if failed.Files[0].Status != "completed" || failed.Files[1].Status != "failed" || (count == 3 && failed.Files[2].Status != "queued") {
 		t.Fatalf("unexpected initial statuses: %+v", failed.Files)
 	}
 	queued := s.QueuedSources("adlm_test")
-	if queued[ids[0]].QueuedFileStatus != "completed" || queued[ids[1]].QueuedJobStatus != "failed" || queued[ids[2]].QueuedFileStatus != "queued" {
+	if queued[ids[0]].QueuedFileStatus != "completed" || queued[ids[1]].QueuedJobStatus != "failed" || (count == 3 && queued[ids[2]].QueuedFileStatus != "queued") {
 		t.Fatalf("incorrect source statuses: %+v", queued)
 	}
+	return s, fixture, c, failed, ids
+}
+
+func TestRetryFileDownloadsLaterTrackInExistingAlbum(t *testing.T) {
+	s, fixture, c, job, ids := failedAlbum(t, 3)
+	failed := job
 	retry := func(file string) Job {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)

@@ -321,6 +321,33 @@ paths:
             application/json:
               schema: {}
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/transfers/{id}/files/{file}/do-not-download:
+    post:
+      operationId: setDoNotDownload
+      summary: Exclude or requeue an unfinished file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [do_not_download]
+              properties:
+                do_not_download: { type: boolean }
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Updated transfer
+          content:
+            application/json:
+              schema: {}
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/transfers/{id}/replace-release:
     post:
       operationId: replaceTransferRelease
